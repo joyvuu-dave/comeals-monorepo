@@ -21,6 +21,7 @@ bin/storm                  # Real-server concurrency storm: many Puma threads, m
 bin/faults                 # The storm while connections drop, PostgreSQL restarts and the clock moves, on a PostgreSQL of its own (a short run is in bin/check; docs/fault-testing.md)
 bin/dafny-verify           # Check the Dafny proofs of the money rules in proofs/ (a bin/check step; docs/proofs.md)
 bin/tla-check              # Check the TLA+ models of the concurrency rules in models/ (a bin/check step; docs/models.md)
+bin/test-voiceover         # The real macOS VoiceOver in WebKit (a bin/check step, challenge 32). It takes over the Mac for about 2 minutes, so bin/check runs it only when the keyboard and mouse have been idle 2 minutes, and fails the step otherwise. Then ask the human for a time to run `bin/check voiceover`; never count that step as passed
 ```
 
 ### Local URLs

@@ -86,6 +86,9 @@ RSpec.describe 'bin/check', bash_coverage: BashCoverage.new('spec/bin/check_spec
                                         "echo '  ✓ iPhone 17, text 100%, login'; " \
                                         "echo '36 screens: 2 failed, 2 of them known (tests/ios/known_failures.txt). " \
                                         "Pictures: tmp/ios'")
+    # Nobody has touched the Mac for 300 seconds.
+    sandbox.fake('ioreg', "echo '    | |   \"HIDIdleTime\" = 300000000000'")
+    sandbox.fake_script('bin/test-voiceover', "echo '  2 passed (1.5m)'", notes: %w[SKIP_BUILD])
   end
 
   # bundle, npm, git: answers that take the place of the passing ones.
@@ -154,6 +157,7 @@ RSpec.describe 'bin/check', bash_coverage: BashCoverage.new('spec/bin/check_spec
                               '    ✓  Screen states        100%',
                               '    ✓  Integration          95 passed',
                               '    ✓  iOS Safari           36 screens: 2 failed, 2 of them known',
+                              '    ✓  VoiceOver            2 passed',
                               '    ✓  Gem freshness        all current',
                               '    ✓  npm freshness        all current'
                             ])
@@ -169,7 +173,7 @@ RSpec.describe 'bin/check', bash_coverage: BashCoverage.new('spec/bin/check_spec
         'bundle exec rubycritic app lib --no-browser --format console --minimum-score 80',
         'bin/tapioca gem --verify', 'bin/tapioca dsl --verify', 'bin/dafny-verify', 'bin/tla-check',
         'bin/bundle-budget', 'gitleaks git . --no-banner --redact', 'bin/visual-coverage', 'bin/test-integration',
-        'bin/test-ios'
+        'bin/test-ios', 'bin/test-voiceover'
       )
       debride = sandbox.calls_to('bundle').find { |call| call.args[1] == 'debride' }
       expect(debride.args[2..4]).to eq(['--rails', '--whitelist', debride.args[4]])
@@ -868,6 +872,74 @@ RSpec.describe 'bin/check', bash_coverage: BashCoverage.new('spec/bin/check_spec
       result = run_check
 
       expect(summary_line(result.output, 'iOS Safari')).to eq('✓  iOS Safari           unknown')
+    end
+
+    it 'says the VoiceOver check did not run on a machine that is not a Mac' do
+      sandbox.fake('uname', 'echo Linux')
+
+      result = run_check
+
+      expect(result).to be_success, result.output
+      expect(step_output(result.output, 'VoiceOver')).to include('Not run: VoiceOver needs macOS')
+      expect(summary_line(result.output, 'VoiceOver')).to eq('ℹ  VoiceOver            not run: needs macOS')
+      expect(sandbox.call_lines).not_to include('bin/test-voiceover')
+    end
+
+    # VoiceOver presses keys in the window in front, so it must not run
+    # while someone is using the Mac. It fails rather than passing unrun.
+    it 'fails the VoiceOver check without running it when the Mac was used in the last two minutes' do
+      sandbox.fake('ioreg', "echo '    | |   \"HIDIdleTime\" = 45000000000'")
+
+      result = run_check
+
+      expect(result).not_to be_success
+      expect(step_output(result.output, 'VoiceOver'))
+        .to include('Not run: the keyboard or mouse was used 45 seconds ago', 'bin/check voiceover')
+      expect(summary_line(result.output, 'VoiceOver'))
+        .to eq('✗  VoiceOver            the Mac was in use: run bin/check voiceover')
+      expect(sandbox.call_lines).not_to include('bin/test-voiceover')
+    end
+
+    it 'fails the VoiceOver check when it cannot read how long the Mac has been idle' do
+      sandbox.fake('ioreg', 'exit 1')
+
+      result = run_check
+
+      expect(result).not_to be_success
+      expect(summary_line(result.output, 'VoiceOver')).to eq('✗  VoiceOver            could not read the idle time')
+      expect(sandbox.call_lines).not_to include('bin/test-voiceover')
+    end
+
+    it 'fails the VoiceOver check and shows what each failing test said' do
+      sandbox.fake_script('bin/test-voiceover', "echo '  1) tests/voiceover/meal.spec.js:51:1 › sign someone up'; " \
+                                                "echo '    Error: Expected VoiceOver to say selected'; " \
+                                                "echo '  1 failed'; exit 1")
+
+      result = run_check
+
+      expect(result).not_to be_success
+      expect(step_output(result.output, 'VoiceOver'))
+        .to include('✗ bin/test-voiceover failed', 'Error: Expected VoiceOver to say selected')
+      expect(summary_line(result.output, 'VoiceOver')).to eq('✗  VoiceOver            see the list above')
+    end
+
+    it 'says unknown for a VoiceOver check that passed and printed no count' do
+      sandbox.fake_script('bin/test-voiceover')
+
+      expect(summary_line(run_check.output, 'VoiceOver')).to eq('✓  VoiceOver            unknown')
+    end
+
+    # A full run built the frontend in its Bundle budget step. A run of
+    # the VoiceOver step alone did not, and the last build may be of
+    # other code.
+    it 'reuses the build of a full run, and builds again for `bin/check voiceover`' do
+      run_check
+      expect(sandbox.calls_to('bin/test-voiceover').last.env).to eq('SKIP_BUILD' => '1')
+
+      result = run_check('voiceover')
+
+      expect(result).to be_success, result.output
+      expect(sandbox.calls_to('bin/test-voiceover').last.env).to eq('SKIP_BUILD' => '')
     end
 
     it 'fails the screen states below the threshold and shows the unseen branches' do
