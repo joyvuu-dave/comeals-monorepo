@@ -2057,9 +2057,9 @@ UNIQUE (idempotency_key)</pre>
 <span id="label-Where+we+stand" class="legacy-anchor"></span>
 <h3>Where we stand</h3>
 <ul><li>
-<p>axe checks every screen the visual suite pictures (65 screens, in Chromium and WebKit) against WCAG 2.2 A and AA and axe’s best-practice rules, and fails on any finding (<code>expectAccessible</code> in <code>tests/helpers/accessibility.js</code>, called before each screenshot in <code>tests/e2e/visual.spec.js</code>). A test in <code>tests/e2e/keyboard.spec.js</code> fails when a screenshot has no axe check before it.</p>
+<p>axe checks every screen the visual suite pictures (68 pictures, in Chromium and WebKit) against WCAG 2.2 A and AA and axe’s best-practice rules, and fails on any finding (<code>expectAccessible</code> in <code>tests/helpers/accessibility.js</code>, called before each screenshot in <code>tests/e2e/visual.spec.js</code>). A test in <code>tests/e2e/keyboard.spec.js</code> fails when a screenshot has no axe check before it.</p>
 </li><li>
-<p>Keyboard: <code>tests/e2e/keyboard.spec.js</code> signs a resident up, adds a guest, opens a dinner from the calendar and closes a form with the keyboard alone. On 12 screens it presses Tab until the focus comes back to the start, and fails when a stop shows no focus ring or when something with a pointer cursor was never reached. In WebKit it presses Option+Tab, because Safari’s Tab stops only on text fields unless that setting is changed.</p>
+<p>Keyboard: <code>tests/e2e/keyboard.spec.js</code> signs a resident up, adds a guest, opens a dinner from the calendar and closes a form with the keyboard alone. On 11 screens it presses Tab until the focus comes back to the start, and fails when a stop has no CSS outline of at least 2px or when something with a pointer cursor was never reached. It reads the outline from the CSS and does not check that the outline is drawn: the Late, Veg and No cost switches and the Extras boxes pass it, and their outline cannot be seen (#313). In WebKit it presses Option+Tab, because Safari’s Tab stops only on text fields unless that setting is changed.</p>
 </li><li>
 <p>The focus ring is one 3px near-black outline, shown by <code>:focus-visible</code> (the end of <code>app/frontend/src/components.css</code>). A tap on a button shows no ring. A text field shows it whenever it has the focus, tapped or not.</p>
 </li><li>
@@ -2068,6 +2068,8 @@ UNIQUE (idempotency_key)</pre>
 <p>Large text, in iOS Safari: <code>bin/test-ios</code> drives real Safari in the iPhone 17 and iPad mini simulators (Xcode, through Apple’s safaridriver) against the seeded Rails test server. It opens nine screens at normal text, at 200% text set with <code>-webkit-text-size-adjust</code> (in iOS Safari that makes the text twice as large while the page keeps its width, as the aA button in Safari does), and with the device’s own Larger Text setting at its largest, set with <code>xcrun simctl ui &lt;device&gt; content_size</code>. It runs the same layout checks, checks the root font size the app set for each setting, and fails when larger text makes a form’s field narrower than it is at normal text. Screens that fail today are listed in <code>tests/ios/known_failures.txt</code> with the issue that will fix them; a new failure, or a listed screen that now passes, fails the run. <code>bin/check</code> runs it on macOS.</p>
 </li><li>
 <p>Lighthouse gave the sign-in page 100 for accessibility on 2026-11-07 (phone and desktop). It could not test the signed-in pages (challenge 35).</p>
+</li><li>
+<p>A study on 2026-12-05 compared each of the 55 level A and AA criteria with these tests, by reading them: 2 are checked in full, 26 in part, 15 have no check, and 12 do not apply to this app. The suspected faults, each with the test to write first, are in #313. The admin site, the emails and the static error pages have no accessibility check.</p>
 </li><li>
 <p>Color contrast for calendar chips is pinned by a spec (<code>spec/serializers/calendar_chip_contrast_spec.rb</code>).</p>
 </li><li>
@@ -2079,7 +2081,7 @@ UNIQUE (idempotency_key)</pre>
 </li><li>
 <p>When the meal page’s sign-up table is wider than its box (on an iPhone at 200% text it is about 711 pixels on a 402 screen), the table scrolls sideways in its own box and the page keeps the screen’s width. When it fits, the box does not scroll, so the column headings stay at the top of the screen. <code>attendees_box.jsx</code> watches both widths to decide.</p>
 </li><li>
-<p><code>tests/ios/known_failures.txt</code> is empty: all 36 screens pass in both simulators.</p>
+<p><code>tests/ios/known_failures.txt</code> is empty: nine screens at three text settings pass in both simulators, 54 checks in all.</p>
 </li><li>
 <p>The iPhone’s and iPad’s Larger Text setting changes the app’s text (<code>app/frontend/src/helpers/system_text_size.ts</code>). The system’s body text is 17px at the default setting, so the root’s font size is 16px times the system size over 17: 16px at the default, as before. It stops at 200% (32px), the size the checks cover; the largest setting is 312%. Desktop browsers are not changed.</p>
 </li></ul>
@@ -2128,6 +2130,22 @@ UNIQUE (idempotency_key)</pre>
 <p>2026-11-20: Turning off the cell’s transition did not stop VoiceOver losing its place (1 in 33 moves with it, 1 in 60 without; numbers on #307). The sign-up test now reads Bob’s button with <code>itemText()</code>, without moving, and passed 10 runs in a row.</p>
 </li><li>
 <p>2026-11-20: The owner chose how the tests join <code>bin/check</code>: they run only when the keyboard and mouse have been idle for 2 minutes, and fail with a plain reason otherwise, so the step never types into a window someone is using and is never skipped unseen.</p>
+</li><li>
+<p>2026-12-05: A study compared each of the 55 level A and AA criteria with the tests, by reading them, and listed the suspected faults with the test to write first for each (#313). It found three wrong counts in this file, fixed the same day (68 pictures, 11 screens in the Tab walk, 54 iOS checks), and that the Tab walk reads the CSS outline and not what is drawn.</p>
+</li><li>
+<p>2026-12-05: The owner chose the order of the work. First, one run for the faults with one clear fix, each with a failing test first: the Day field by keyboard, a focus ring that is drawn, page titles, live roles for the two banners and ONLINE/OFFLINE, names for the dialogs and the cost field, the page language of the emails and the error pages, autocomplete on the profile form, the focus after No, closing a dialog only on a full click outside it, the guest badge’s alt text, words in the rotation dialog, and the results axe could not decide. The same run measures the admin site with axe and changes nothing there; the owner decides after seeing the list. VoiceOver on iOS gets a small trial with Apple’s VoiceOver API for UI tests before any test is built.</p>
+</li><li>
+<p>2026-12-05: The owner chose for timing (2.2.1). The return to today’s calendar after 5 idle minutes stays only for the Common House sign-in, with a notice 30 seconds before it and a “Stay here” button; a person’s own sign-in has no timer. A warning in a message stays until it is closed. A plain confirmation still closes after 5 seconds, but waits while the pointer or the focus is on it and while the page is not showing. A message that sends the person to their email is shown in the page, not in a message box. Not built yet.</p>
+</li><li>
+<p>2026-12-05: The owner chose for the two banners (2.4.11, #312): the page makes room at the top while a banner shows, so the header stays visible and the banner stays in view. Not built yet.</p>
+</li><li>
+<p>2026-12-05: The owner chose for color and contrast: a signed-up name gets a check mark and keeps its green (1.4.1), and field borders and the track of a switch that is off get a mid gray of at least 3 to 1 against the page (1.4.11). Not built yet.</p>
+</li><li>
+<p>2026-12-05: The owner chose for orientation (1.3.4): <code>public/manifest.json</code> changes from landscape to any, so the installed app turns with the device. The first run also adds pictures of the calendar and a meal page at the size of a phone on its side (874 by 402), a size no test pictures. Not built yet.</p>
+</li><li>
+<p>2026-12-05: The owner chose to leave the sign-in page’s Email and Password fields and the New Password field as they are (3.3.2). Their only words on screen are the ones inside the box, which go away when typing starts. Each field has a name for a screen reader and for voice control, each page has one or two fields, and people who audit sites disagree on whether this breaks the rule. It is the one place where the app does not follow W3C’s advice on labels, by choice.</p>
+</li><li>
+<p>2026-12-05: The owner chose for the Extras boxes (4.1.2): try real radio buttons in a group named Extras, with tests for today’s behavior written first. The owner remembers that radio buttons did not work for this when it was first built, and the history does not say why: Extras is nine round checkboxes in the first commit of the old frontend (2018-07-04). If a test or a picture cannot pass without changing how Extras saves, the checkboxes stay and get only a group name. Not built yet.</p>
 </li></ul>
 </div>
 </details>
