@@ -2,6 +2,9 @@
 .
 --ignore=tmp/
 --ignore=vendor/
+# Agent worktrees sit at .claude/worktrees/<name>. Without this line,
+# `srb tc` in the main checkout reads them and fails on duplicate definitions (#318).
+--ignore=.claude/
 # A `def` inside an RSpec block is a method on Object to Sorbet, so every
 # helper defined in a describe block would leak into every typed file.
 --ignore=spec/

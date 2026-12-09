@@ -346,6 +346,10 @@ module.exports = [
       // vendor/bundle, and gems ship their own browser JS (the
       // 2026-08-17 nightly run failed on rack-mini-profiler's files).
       "vendor/**",
+      // Agent worktrees sit at .claude/worktrees/<name>. ESLint does not
+      // read .gitignore, so without this entry linting the main checkout
+      // reads every worktree and fails (#318).
+      ".claude/**",
     ],
   },
 ];
