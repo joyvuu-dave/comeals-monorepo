@@ -3,21 +3,26 @@ set -euo pipefail
 
 # bin/agent-merge <task-name>
 #
-# The one command that lands a finished agent branch. Run from the main
+# The one command that merges a finished agent branch. Run from the main
 # checkout, only after the human has read the report and said "merge it".
 # It does, in order:
 #
-#   1. merge agent/<task-name> into main, fast-forward only
-#   2. push main to GitHub
-#   3. run bin/rails db:migrate if the branch added migrations
-#   4. bin/agent-worktree-done <task-name>  (removes worktree, drops test DB)
-#   5. delete the branch
+#   1. verify the branch is pushed to origin and CI passed on its newest commit
+#      (CI_CHECK=skip skips this check; agents use it only when the human says so)
+#   2. merge agent/<task-name> into main, fast-forward only
+#   3. push main to GitHub
+#   4. run bin/rails db:migrate if the branch added migrations
+#   5. bin/agent-worktree-done <task-name>  (removes worktree, drops test DB)
+#   6. delete the local branch
+#   7. delete agent/<task-name> on origin if it is there
 #
 # It refuses anything that could lose or hide work:
 #   - a dirty main checkout
 #   - local commits on main that origin does not have (it will not push
 #     someone else's unpushed work as a side effect)
 #   - a branch that is not a fast-forward of main (rebase it first)
+#   - a branch that is not pushed, differs from origin, or lacks a passing CI
+#     run on its newest commit (#308)
 #
 # Every refusal says what to do instead. Nothing here ever rewrites
 # history or force-pushes.
@@ -26,6 +31,14 @@ usage() {
   echo "usage: bin/agent-merge <task-name>" >&2
   exit 1
 }
+
+# Only empty and "skip". Anything else ("Skip", "yes", "skip ") is a typo,
+# and a typo must not decide whether the check runs.
+CI_CHECK="${CI_CHECK:-}"
+if [ -n "$CI_CHECK" ] && [ "$CI_CHECK" != skip ]; then
+  echo "CI_CHECK is \"$CI_CHECK\". It must be empty or skip. Nothing was changed." >&2
+  exit 1
+fi
 
 [ $# -eq 1 ] || usage
 name="$1"
@@ -85,20 +98,92 @@ if [ -n "$unpushed" ]; then
   exit 1
 fi
 
+if ! git merge-base --is-ancestor main "$branch"; then
+  echo "" >&2
+  echo "$branch is not a fast-forward of main. Rebase it in its worktree:" >&2
+  echo "  cd .claude/worktrees/$name && git rebase main" >&2
+  echo "then rerun bin/check there, push the branch, wait for CI, and rerun bin/agent-merge $name." >&2
+  exit 1
+fi
+
+check_ci() {
+  local local_sha short_sha remote_line remote_sha run run_sha status conclusion url
+  local_sha=$(git rev-parse "$branch")
+  short_sha="${local_sha:0:7}"
+
+  remote_line=$(git ls-remote --heads origin "refs/heads/$branch")
+  if [ -z "$remote_line" ]; then
+    echo "Branch $branch is not pushed to origin." >&2
+    echo "Push it and open a pull request so CI runs, then rerun bin/agent-merge $name:" >&2
+    echo "  git push -u origin $branch && gh pr create --fill" >&2
+    exit 1
+  fi
+
+  remote_sha="${remote_line%%[[:space:]]*}"
+  if [ "$remote_sha" != "$local_sha" ]; then
+    echo "origin/$branch is at ${remote_sha:0:7}, not local $branch ($short_sha)." >&2
+    echo "Push the branch and wait for CI to pass on $short_sha, then rerun bin/agent-merge $name:" >&2
+    echo "  git push --force-with-lease origin $branch" >&2
+    exit 1
+  fi
+
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "gh is not installed, so CI cannot be checked for $branch ($short_sha)." >&2
+    echo "Install gh and sign in (gh auth login), then rerun bin/agent-merge $name." >&2
+    exit 1
+  fi
+
+  if ! run=$(gh api "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=${local_sha}&per_page=1" \
+    --jq '.workflow_runs[0] // empty | "\(.head_sha)|\(.status)|\(.conclusion // "")|\(.html_url)"'); then
+    echo "Could not read CI status from GitHub for $branch ($short_sha)." >&2
+    echo "Check your sign-in (gh auth status) and network, then rerun bin/agent-merge $name." >&2
+    exit 1
+  fi
+
+  if [ -z "$run" ]; then
+    echo "No CI run found for $branch at $short_sha." >&2
+    echo "Open a pull request so CI runs, wait for it to pass, then rerun bin/agent-merge $name:" >&2
+    echo "  gh pr create --fill" >&2
+    exit 1
+  fi
+
+  IFS='|' read -r run_sha status conclusion url <<< "$run"
+  if [ "$run_sha" != "$local_sha" ]; then
+    echo "The CI run GitHub returned is for ${run_sha:0:7}, not $branch ($short_sha)." >&2
+    echo "Wait for CI to pass on $short_sha, then rerun bin/agent-merge $name:" >&2
+    echo "  gh pr checks --watch" >&2
+    exit 1
+  fi
+
+  if [ "$status" != "completed" ]; then
+    echo "CI for $branch ($short_sha) has not finished (status: $status)." >&2
+    echo "Run: $url" >&2
+    echo "Wait for it to finish, then rerun bin/agent-merge $name:" >&2
+    echo "  gh pr checks --watch" >&2
+    exit 1
+  fi
+
+  if [ "$conclusion" != "success" ]; then
+    echo "CI for $branch ($short_sha) did not pass (conclusion: $conclusion)." >&2
+    echo "Run: $url" >&2
+    echo "Fix the failure, push, wait for CI to pass, then rerun bin/agent-merge $name." >&2
+    exit 1
+  fi
+}
+
+if [ "$CI_CHECK" = skip ]; then
+  echo "Skipping CI check (CI_CHECK=skip)."
+else
+  check_ci
+fi
+
 # Added or changed migrations only. A deleted one is a migration that
 # production ran, deleted after a deploy; the development database ran it
 # too. --no-renames, because git would call a deleted migration and a new
 # one with nearly the same text a rename.
 migrations=$(git diff --name-only --no-renames --diff-filter=d "main..$branch" -- db/migrate/)
 
-if ! git merge --ff-only "$branch"; then
-  echo "" >&2
-  echo "$branch is not a fast-forward of main. Rebase it in its worktree:" >&2
-  echo "  cd ../comeals-$name && git rebase main" >&2
-  echo "then rerun bin/check there, and rerun bin/agent-merge $name." >&2
-  exit 1
-fi
-
+git merge --ff-only "$branch"
 git push
 
 if [ -n "$migrations" ]; then
@@ -123,15 +208,43 @@ fi
 # Remove the worktree before deleting the branch: git refuses to delete a
 # branch that a worktree still has checked out. agent-worktree-done refuses
 # while the worktree has uncommitted changes. The merge does not touch
-# those, so then this script stops here, after the push, and keeps both
-# the changes and the branch.
-if [ -d "../comeals-$name" ]; then
+# those, so then this script stops here, after the push, and keeps the
+# changes, the local branch, and the remote branch on origin.
+if [ -d ".claude/worktrees/$name" ]; then
   bin/agent-worktree-done "$name"
 else
-  echo "No worktree at ../comeals-$name (already removed); skipping cleanup."
+  echo "No worktree at .claude/worktrees/$name (already removed); skipping cleanup."
 fi
 
 git branch -d "$branch"
+
+# Delete the branch on origin last, after the migration and local cleanup,
+# so a stop at cleanup can be rerun and a failed remote delete does not
+# leave the migration or local cleanup undone.
+warn_origin_unreachable() {
+  echo "" >&2
+  echo "Merged $branch into main and pushed main, and deleted the local branch, but could not ask origin whether $branch exists there." >&2
+  echo "Check origin; if it is there, delete it with:" >&2
+  echo "  git push origin --delete $branch" >&2
+  exit 1
+}
+
+remote_ref=""
+if ! remote_ref=$(git ls-remote --heads origin "refs/heads/$branch"); then
+  warn_origin_unreachable
+fi
+if [ -n "$remote_ref" ] && ! git push origin --delete "$branch"; then
+  if ! remote_ref=$(git ls-remote --heads origin "refs/heads/$branch"); then
+    warn_origin_unreachable
+  fi
+  if [ -n "$remote_ref" ]; then
+    echo "" >&2
+    echo "Merged $branch into main and pushed main, and deleted the local branch, but deleting $branch on origin failed." >&2
+    echo "$branch is still on origin. Delete it with:" >&2
+    echo "  git push origin --delete $branch" >&2
+    exit 1
+  fi
+fi
 
 echo ""
 echo "Merged $branch into main, pushed, and cleaned up."

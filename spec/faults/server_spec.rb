@@ -49,4 +49,25 @@ RSpec.describe Faults::Server do
     expect { connect }.to raise_error(PG::ConnectionBad)
     expect { server.stop }.not_to raise_error
   end
+
+  # Worktrees at .claude/worktrees/<64-char-name> push tmp/faults past the
+  # 103-byte macOS (107-byte Linux) Unix-domain socket path limit. Because
+  # Faults::Server disables Unix sockets and listens on 127.0.0.1 only, a
+  # long directory path still starts cleanly.
+  it 'starts cleanly when its directory path exceeds the Unix-domain socket path limit' do
+    Dir.mktmpdir('faults-long-') do |dir|
+      long_dir = Pathname(dir).join('a' * 64, 'tmp', 'faults', 'server_spec')
+      expect(long_dir.to_s.bytesize).to be > 108
+
+      long_server = described_class.new(directory: long_dir)
+      begin
+        long_server.start
+        connection = PG.connect(host: '127.0.0.1', port: long_server.port, dbname: 'postgres', connect_timeout: 5)
+        expect(connection.exec('SHOW unix_socket_directories').getvalue(0, 0)).to eq('')
+      ensure
+        connection&.close
+        long_server.stop
+      end
+    end
+  end
 end

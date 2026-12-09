@@ -58,9 +58,12 @@ module Faults
           '--no-instructions')
     end
 
-    # Its socket goes in its own folder, not /tmp, so it cannot be taken
-    # for the shared server's.
-    def settings = "-p #{@port} -c listen_addresses=127.0.0.1 -k #{@directory} -c fsync=off -c max_connections=200"
+    # Disable Unix-domain sockets: every caller connects on 127.0.0.1:@port,
+    # so the server cannot be taken for the shared server's socket and never
+    # hits macOS's 103-byte Unix socket path limit inside .claude/worktrees/.
+    def settings
+      "-p #{@port} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off -c max_connections=200"
+    end
 
     def pg_ctl(*) = run(bin('pg_ctl'), '-D', data.to_s, *)
 

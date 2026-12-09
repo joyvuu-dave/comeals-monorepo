@@ -2,17 +2,19 @@
 set -euo pipefail
 
 # bin/agent-worktree <task-name>
+# bin/agent-worktree --setup
 #
-# Set up an isolated working copy for one agent task:
-#   - a git worktree at ../comeals-<task-name>, on a new branch
-#     agent/<task-name> made from main
-#   - gems and node packages installed there
-#   - its own test database, comeals_test_<task_name>, named through
-#     TEST_DB_SUFFIX in the worktree's .env (config/database.yml reads it)
-#   - its own test-server ports, through TEST_PORT_INTEGRATION,
-#     TEST_PORT_E2E, and TEST_PORT_ADMIN_E2E in the same .env; the
-#     admin e2e suite also gets its own database, comeals_admin_e2e
-#     plus the suffix (#65)
+# Set up an isolated working copy for one agent task or Foreman check run:
+#   - in create mode (<task-name>, from the main checkout): creates a git
+#     worktree at .claude/worktrees/<task-name> on branch agent/<task-name>
+#     made from main
+#   - in setup mode (--setup, from inside an existing linked worktree):
+#     sets up that worktree in place using its folder name
+#   - writes .env with its own test database suffix (TEST_DB_SUFFIX, read by
+#     config/database.yml and tests/admin/env.sh) and its own 3-port block
+#     (TEST_PORT_INTEGRATION, TEST_PORT_E2E, TEST_PORT_ADMIN_E2E), chosen
+#     under a kernel lock across all linked worktrees from git
+#   - installs gems and node packages and prepares comeals_test<suffix>
 #
 # Result: tests in that worktree cannot touch tests running anywhere else.
 # The main checkout keeps the plain comeals_test database and the fixed
@@ -27,68 +29,77 @@ set -euo pipefail
 
 usage() {
   echo "usage: bin/agent-worktree <task-name>" >&2
+  echo "       bin/agent-worktree --setup" >&2
   echo "  task-name: lowercase letters, digits, hyphens; up to 40 characters" >&2
   exit 1
 }
 
-[ $# -eq 1 ] || usage
-name="$1"
-[[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
-# comeals_test_<name> must fit Postgres's 63-character identifier limit.
-[ ${#name} -le 40 ] || usage
-
-# Run from the main checkout only. A worktree made from inside another
-# worktree still works at the git level, but the ../comeals-<name> paths
-# here assume one flat layout next to the main checkout.
-# Full paths: from a folder inside the main checkout, git prints
-# --git-dir as a full path and --git-common-dir as a relative one.
-if [ "$(git rev-parse --path-format=absolute --git-dir)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then
-  echo "Run this from the main checkout, not from inside a worktree." >&2
-  exit 1
-fi
-cd "$(git rev-parse --show-toplevel)"
-
-path="../comeals-$name"
-branch="agent/$name"
-suffix="_${name//-/_}"
-
-# Test-server ports (#65): one block of three per worktree, so the
-# browser suites (integration, e2e, admin e2e) can run here while other
-# sessions run theirs. The block starts at a hash of the task name; if
-# a sibling worktree's .env already claims that first port, take the
-# next block. 100 blocks of 10 ports starting at 21000 — far from the
-# fixed 3000-range ports the main checkout keeps. The runtime guards
-# (bin/test-integration's port check, reuseExistingServer: false) stay
-# as the last defense against a collision with anything else. This runs
-# before the worktree is made, so a refusal here leaves nothing behind:
-# a worktree with no .env would run its tests against the shared
-# comeals_test database.
-hash=$(printf '%s' "$name" | cksum | cut -d' ' -f1)
-base=$((21000 + (hash % 100) * 10))
-tries=0
-while grep -qs "^TEST_PORT_INTEGRATION=$base$" ../comeals-*/.env; do
-  base=$((base >= 21990 ? 21000 : base + 10))
-  tries=$((tries + 1))
-  if [ "$tries" -ge 100 ]; then
-    echo "No free port block: all 100 are claimed in ../comeals-*/.env files." >&2
-    exit 1
+# Maps a worktree or Foreman run name (1 to 64 chars of [a-z0-9._-]) to a
+# PostgreSQL-safe TEST_DB_SUFFIX of at most 41 bytes (`_` + 40 chars). The
+# longest database name the test suite makes is
+# comeals_test<suffix>_throwaway (22 + len(suffix) <= 63 bytes).
+#
+# Plain builder names (<= 40 chars of [a-z0-9-] with no `--`) become
+# _<name with - replaced by _>, which never contains `__`. Every other name
+# (longer than 40 chars, or containing `.`, `_`, or `--`) gets a 16-hex-char
+# SHA-256 digest after `__`, so two different names never get the same suffix.
+db_suffix() {
+  local run_name="$1"
+  if [[ "$run_name" =~ ^[a-z0-9][a-z0-9-]*$ ]] && [ "${#run_name}" -le 40 ] && [[ "$run_name" != *--* ]]; then
+    printf '_%s' "${run_name//-/_}"
+  else
+    python3 -c 'import hashlib, re, sys; n = sys.argv[1]; d = hashlib.sha256(n.encode("utf-8")).hexdigest()[:16]; p = re.sub(r"[^a-z0-9]+", "_", n).strip("_")[:22].rstrip("_"); print(f"_{p}__{d}", end="")' "$run_name"
   fi
-done
+}
 
-# git refuses on its own if the directory or branch already exists,
-# with a clear message — no need to pre-check.
-git worktree add -b "$branch" "$path" main
+# Prints every TEST_PORT_INTEGRATION claimed in any linked worktree's .env.
+# Reads the worktree list from git so a worktree outside .claude/worktrees/
+# is found too. Refuses if any linked worktree's .env cannot be read.
+used_ports() {
+  local main_root="$1" line wt
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*)
+        wt="${line#worktree }"
+        if [ "$wt" = "$main_root" ]; then
+          continue
+        fi
+        if [ -f "$wt/.env" ]; then
+          if [ ! -r "$wt/.env" ]; then
+            echo "Cannot read $wt/.env to check used ports." >&2
+            echo "Fix permissions on that file, then rerun this command." >&2
+            return 1
+          fi
+          sed -n 's/^TEST_PORT_INTEGRATION=//p' "$wt/.env"
+        fi
+        ;;
+    esac
+  done < <(git worktree list --porcelain)
+}
 
-# .env: copy the main checkout's (Pusher keys and such), then add this
-# worktree's test-database suffix and port block. dotenv-rails loads
-# .env in development and test, so RSpec, rake, and bin/check there all
-# pick it up; the Playwright configs and the server scripts read the
-# port lines themselves (tests/helpers/ports.js, bin/test-integration,
-# tests/admin/server.sh).
-if [ -f .env ]; then
-  cp .env "$path/.env"
-fi
-cat >>"$path/.env" <<EOF
+pick_free_port() {
+  local main_root="$1" base="$2" used tries=0
+  used=$(used_ports "$main_root") || return 1
+  while printf '%s\n' "$used" | grep -qxF "$base"; do
+    base=$((base >= 21990 ? 21000 : base + 10))
+    tries=$((tries + 1))
+    if [ "$tries" -ge 100 ]; then
+      echo "No free port block: all 100 are claimed by existing worktrees." >&2
+      return 1
+    fi
+  done
+  printf '%s' "$base"
+}
+
+write_worktree_env() {
+  local wt_path="$1" main_root="$2" suffix="$3" base="$4"
+  local tmp_env="$wt_path/.env.tmp.$$"
+  if [ -f "$main_root/.env" ]; then
+    cp "$main_root/.env" "$tmp_env"
+  else
+    : > "$tmp_env"
+  fi
+  cat >>"$tmp_env" <<EOF
 
 # Added by bin/agent-worktree: this worktree's own test database
 # and test-server ports. The admin e2e suite also uses its own
@@ -98,23 +109,128 @@ TEST_PORT_INTEGRATION=$base
 TEST_PORT_E2E=$((base + 1))
 TEST_PORT_ADMIN_E2E=$((base + 2))
 EOF
+  mv "$tmp_env" "$wt_path/.env"
+}
 
-cd "$path"
-echo "==> bundle install"
-bundle install --quiet
-echo "==> npm install"
-npm install --no-audit --no-fund --loglevel=error
-echo "==> preparing test database comeals_test$suffix"
-# db:test:prepare, not db:prepare: db:prepare runs the seeds when it
-# creates a new database, and a seeded test database fails hundreds of
-# specs that expect an empty one. db:test:prepare loads the schema and
-# never seeds.
-RAILS_ENV=test bundle exec rails db:test:prepare
+run_step() {
+  local label="$1"
+  shift
+  echo "==> $label"
+  if ! "$@"; then
+    echo "bin/agent-worktree: $label failed." >&2
+    return 1
+  fi
+}
+
+install_worktree() {
+  local wt_path="$1" suffix="$2" ready_file="$3"
+  cd "$wt_path"
+  run_step "bundle install" bundle install --quiet || return 1
+  run_step "npm install" npm install --no-audit --no-fund --loglevel=error || return 1
+  # db:test:prepare, not db:prepare: db:prepare runs the seeds when it
+  # creates a new database, and a seeded test database fails hundreds of
+  # specs that expect an empty one. db:test:prepare loads the schema and
+  # never seeds.
+  run_step "db:test:prepare (comeals_test$suffix)" env RAILS_ENV=test bundle exec rails db:test:prepare || return 1
+  touch "$ready_file"
+}
+
+[ $# -eq 1 ] || usage
+
+# Full paths: from a folder inside the main checkout, git prints
+# --git-dir as a full path and --git-common-dir as a relative one.
+git_dir=$(git rev-parse --path-format=absolute --git-dir)
+git_common_dir=$(git rev-parse --path-format=absolute --git-common-dir)
+main_root=$(cd "$(dirname "$git_common_dir")" && pwd -P)
+
+if [ "$1" = "--setup" ]; then
+  mode=setup
+  if [ "$git_dir" = "$git_common_dir" ]; then
+    echo "Run bin/agent-worktree --setup from inside a linked worktree, not the main checkout." >&2
+    echo "To create a new worktree, run: bin/agent-worktree <task-name>" >&2
+    exit 1
+  fi
+  path=$(git rev-parse --show-toplevel)
+  name=$(basename "$path")
+  if [[ ! "$name" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]]; then
+    echo "The worktree folder name '$name' is not valid for setup." >&2
+    echo "Use 1 to 64 characters: start with a lowercase letter or digit, followed by lowercase letters, digits, dots, underscores, or hyphens." >&2
+    exit 1
+  fi
+  branch=$(git rev-parse --abbrev-ref HEAD)
+else
+  mode=create
+  name="$1"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
+  [ "${#name}" -le 40 ] || usage
+  if [ "$git_dir" != "$git_common_dir" ]; then
+    echo "Run this from the main checkout, not from inside a worktree." >&2
+    exit 1
+  fi
+  cd "$main_root"
+  path=".claude/worktrees/$name"
+  branch="agent/$name"
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "python3 is required by bin/agent-worktree to lock port selection and build database suffixes." >&2
+  echo "Install python3 and put it on your PATH, then rerun this command." >&2
+  exit 1
+fi
+
+suffix=$(db_suffix "$name")
+
+# Test-server ports (#65): one block of three per worktree, starting at a
+# hash of the task name, in 100 blocks of 10 from 21000 to 21990. Hold a
+# kernel flock on fd 99 across the port scan, worktree creation, and .env
+# write so two setups running at the same moment never claim the same block.
+# macOS has no flock command, so Python acquires the kernel lock on fd 99;
+# closing fd 99 (or exiting) releases it automatically.
+hash=$(printf '%s' "$name" | cksum | cut -d' ' -f1)
+initial_base=$((21000 + (hash % 100) * 10))
+
+exec 99>>"$git_common_dir/agent-worktree-ports.lock"
+python3 -c 'import fcntl; fcntl.flock(99, fcntl.LOCK_EX)'
+
+if [ "$mode" = setup ] && [ -f "$path/.env" ] && [ -r "$path/.env" ] && grep -q '^TEST_DB_SUFFIX=' "$path/.env"; then
+  suffix=$(sed -n 's/^TEST_DB_SUFFIX=//p' "$path/.env" | head -n 1)
+  base=$(sed -n 's/^TEST_PORT_INTEGRATION=//p' "$path/.env" | head -n 1)
+else
+  base=$(pick_free_port "$main_root" "$initial_base")
+  if [ "$mode" = create ]; then
+    git worktree add -b "$branch" "$path" main
+  fi
+  write_worktree_env "$path" "$main_root" "$suffix" "$base"
+fi
+
+exec 99>&-
+
+wt_git_dir=$(git -C "$path" rev-parse --path-format=absolute --git-dir)
+ready_file="$wt_git_dir/agent-worktree-ready"
+if [ -f "$ready_file" ]; then
+  echo "Already set up in $(cd "$path" && pwd) (comeals_test$suffix, ports $base-$((base + 2)))."
+  exit 0
+fi
+
+if ! install_worktree "$path" "$suffix" "$ready_file"; then
+  if [ "$mode" = create ]; then
+    cd "$main_root"
+    echo "Removing the incomplete worktree $path." >&2
+    git worktree remove --force "$path"
+    git branch -D "$branch" >/dev/null
+    dropdb --if-exists "comeals_test$suffix" 2>/dev/null || true
+  else
+    echo "Fix the problem above and rerun: bin/agent-worktree --setup" >&2
+  fi
+  exit 1
+fi
 
 echo ""
 echo "Ready. Work in $(pwd) on branch $branch."
 echo "Tests here use comeals_test$suffix; run them freely."
 echo "Test servers here use ports $base-$((base + 2)), so the browser"
 echo "suites run in parallel with other sessions too."
-echo "When the branch is merged or abandoned, from the main checkout:"
-echo "  bin/agent-worktree-done $name"
+if [ "$mode" = create ]; then
+  echo "When the branch is merged or abandoned, from the main checkout:"
+  echo "  bin/agent-worktree-done $name"
+fi

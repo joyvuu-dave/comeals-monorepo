@@ -12,7 +12,7 @@ module ThrowawayRepository
 
   def self.included(base)
     base.include_context 'with a script sandbox'
-    base.let(:sandbox) { new_sandbox(real: %w[git], root_name: 'comeals-monorepo') }
+    base.let(:sandbox) { new_sandbox(real: %w[git python3], root_name: 'comeals-monorepo') }
     base.let(:repo) { sandbox.root }
     base.let(:origin) { File.join(sandbox.dir, 'origin.git') }
   end
@@ -36,7 +36,7 @@ module ThrowawayRepository
     git('init', '-q', '--bare', origin, chdir: sandbox.dir)
     git('init', '-q')
     git('remote', 'add', 'origin', origin)
-    commit(files)
+    commit({ '.gitignore' => ".claude/*\n.env\n" }.merge(files))
     git('push', '-q', '-u', 'origin', 'main')
   end
 
@@ -69,7 +69,7 @@ module ThrowawayRepository
 
   def branches = git('branch', '--format=%(refname:short)').lines.map(&:strip)
 
-  def worktree_path(name) = File.join(sandbox.dir, "comeals-#{name}")
+  def worktree_path(name) = File.join(repo, '.claude/worktrees', name)
 
   private
 

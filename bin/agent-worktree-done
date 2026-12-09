@@ -2,36 +2,200 @@
 set -euo pipefail
 
 # bin/agent-worktree-done <task-name>
+# bin/agent-worktree-done --check-run <run>
 #
-# Remove the worktree that bin/agent-worktree created and drop its two
-# databases (comeals_test<suffix>, and comeals_admin_e2e<suffix> if the
-# admin e2e suite ever ran there). The branch survives — the branch IS
-# the work. Merge it or delete it yourself; this script only tells you
-# which it needs.
+# Builder mode (<task-name>):
+#   Removes .claude/worktrees/<task-name> and drops its two databases
+#   (comeals_test<suffix>, and comeals_admin_e2e<suffix> if the admin e2e
+#   suite ever ran there). Keeps branch agent/<task-name> and refuses if
+#   the worktree has uncommitted changes.
 #
-# Refuses if the worktree has uncommitted changes, so nothing is lost
-# by accident.
+# Check-run mode (--check-run <run>):
+#   Cleans up a check-run worktree that Foreman created at
+#   .claude/worktrees/<run>: drops its test databases (using TEST_DB_SUFFIX
+#   from .env, or derived from <run> when the worktree is already gone),
+#   removes .claude/worktrees/<run> with `git worktree remove --force`
+#   (including a stale git record when the folder was removed outside git),
+#   and deletes branch foreman/<run> with `git branch -d` (so git refuses
+#   if the branch has commits main lacks). Refuses any name that does not
+#   end in -check or -review. Whenever git lists a worktree at
+#   .claude/worktrees/<run> (whether its folder is still on disk or not),
+#   refuses unless that entry is on branch foreman/<run>; a detached HEAD
+#   or any other branch is refused. Also refuses and leaves the folder
+#   alone when .claude/worktrees/<run> exists on disk but git does not list
+#   a worktree there. Never uses rm -r.
+#
+# Both modes refuse before changing anything if TEST_DB_SUFFIX is empty or
+# invalid, if the main checkout or another worktree uses the same
+# TEST_DB_SUFFIX, if any .env file the script must read cannot be read, or
+# if python3 is needed to hash the run name and is not installed.
 
 usage() {
   echo "usage: bin/agent-worktree-done <task-name>" >&2
+  echo "       bin/agent-worktree-done --check-run <run>" >&2
   exit 1
 }
 
-[ $# -eq 1 ] || usage
-name="$1"
-[[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
+# Same suffix rule as bin/agent-worktree so cleanup drops the exact databases
+# even when the worktree and its .env are already gone.
+db_suffix() {
+  local run_name="$1"
+  if [[ "$run_name" =~ ^[a-z0-9][a-z0-9-]*$ ]] && [ "${#run_name}" -le 40 ] && [[ "$run_name" != *--* ]]; then
+    printf '_%s' "${run_name//-/_}"
+  else
+    if ! command -v python3 >/dev/null 2>&1; then
+      echo "python3 is required by bin/agent-worktree-done to build the database suffix for '$run_name'." >&2
+      echo "Install python3 and put it on your PATH, then rerun this command." >&2
+      return 1
+    fi
+    python3 -c 'import hashlib, re, sys; n = sys.argv[1]; d = hashlib.sha256(n.encode("utf-8")).hexdigest()[:16]; p = re.sub(r"[^a-z0-9]+", "_", n).strip("_")[:22].rstrip("_"); print(f"_{p}__{d}", end="")' "$run_name"
+  fi
+}
+
+# Reads TEST_DB_SUFFIX from .env when present, otherwise derives it from the
+# name. Refuses when .env cannot be read or when the suffix is empty or
+# malformed, so dropdb can never target the wrong databases.
+resolve_suffix() {
+  local wt="$1" run_name="$2"
+  if [ -f "$wt/.env" ] && [ ! -r "$wt/.env" ]; then
+    echo "Refusing cleanup: cannot read $wt/.env." >&2
+    echo "Fix permissions on that file, then rerun this command. Nothing was changed." >&2
+    exit 1
+  fi
+  if [ -f "$wt/.env" ] && grep -q '^TEST_DB_SUFFIX=' "$wt/.env"; then
+    suffix=$(sed -n 's/^TEST_DB_SUFFIX=//p' "$wt/.env" | head -n 1)
+  else
+    suffix=$(db_suffix "$run_name")
+  fi
+  if [[ ! "$suffix" =~ ^_[a-z0-9_]+$ ]]; then
+    echo "Refusing cleanup: TEST_DB_SUFFIX is '$suffix', which is not valid." >&2
+    echo "It must start with '_' followed by lowercase letters, digits, or underscores. Nothing was changed." >&2
+    exit 1
+  fi
+}
+
+# Refuses before removing or dropping anything if the main checkout or
+# another worktree listed by git uses the same TEST_DB_SUFFIX in its .env,
+# or has an unreadable .env.
+check_suffix_not_shared() {
+  local target_wt="$1" target_suffix="$2" line wt
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*)
+        wt="${line#worktree }"
+        if [ "$wt" = "$target_wt" ]; then
+          continue
+        fi
+        if [ -f "$wt/.env" ]; then
+          if [ ! -r "$wt/.env" ]; then
+            echo "Refusing cleanup: cannot read $wt/.env." >&2
+            echo "Fix permissions on that file, then rerun this command. Nothing was changed." >&2
+            exit 1
+          fi
+          if sed -n 's/^TEST_DB_SUFFIX=//p' "$wt/.env" | grep -qxF "$target_suffix"; then
+            echo "Refusing cleanup: another checkout at $wt also uses TEST_DB_SUFFIX=$target_suffix." >&2
+            echo "Fix the duplicate TEST_DB_SUFFIX in .env before dropping databases. Nothing was changed." >&2
+            exit 1
+          fi
+        fi
+        ;;
+    esac
+  done < <(git worktree list --porcelain)
+}
+
+# Reads the entry for target_wt from `git worktree list --porcelain`.
+# Sets wt_listed=1 when git lists that path, and wt_branch to its branch
+# ref (for example refs/heads/foreman/<run>), or empty when detached.
+read_worktree_entry() {
+  local target_wt="$1" in_entry=0 line
+  wt_listed=0
+  wt_branch=""
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*)
+        if [ "${line#worktree }" = "$target_wt" ]; then
+          in_entry=1
+          wt_listed=1
+        else
+          in_entry=0
+        fi
+        ;;
+      "branch "*)
+        if [ "$in_entry" -eq 1 ]; then
+          wt_branch="${line#branch }"
+        fi
+        ;;
+      "")
+        in_entry=0
+        ;;
+    esac
+  done < <(git worktree list --porcelain)
+}
+
+mode=builder
+if [ $# -eq 2 ] && [ "$1" = "--check-run" ]; then
+  mode=check-run
+  name="$2"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || usage
+  if [[ "$name" != ?*-check && "$name" != ?*-review ]]; then
+    echo "Refusing --check-run for '$name': a check run name must end in -check or -review." >&2
+    echo "For a builder worktree, run: bin/agent-worktree-done $name" >&2
+    exit 1
+  fi
+elif [ $# -eq 1 ]; then
+  name="$1"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
+else
+  usage
+fi
 
 # Full paths: from a folder inside the main checkout, git prints
 # --git-dir as a full path and --git-common-dir as a relative one.
-if [ "$(git rev-parse --path-format=absolute --git-dir)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then
+git_dir=$(git rev-parse --path-format=absolute --git-dir)
+git_common_dir=$(git rev-parse --path-format=absolute --git-common-dir)
+if [ "$git_dir" != "$git_common_dir" ]; then
   echo "Run this from the main checkout, not from inside a worktree." >&2
   exit 1
 fi
-cd "$(git rev-parse --show-toplevel)"
+main_root=$(cd "$(dirname "$git_common_dir")" && pwd -P)
+cd "$main_root"
 
-path="../comeals-$name"
+path=".claude/worktrees/$name"
+target_abs="$main_root/$path"
+
+if [ "$mode" = check-run ]; then
+  branch="foreman/$name"
+  read_worktree_entry "$target_abs"
+  if [ "$wt_listed" -eq 0 ] && [ -e "$path" ]; then
+    echo "Refusing --check-run for '$name': $path exists on disk, but git does not list a worktree there." >&2
+    echo "Leaving $path alone. Nothing was changed." >&2
+    exit 1
+  fi
+  if [ "$wt_listed" -eq 1 ] && [ "$wt_branch" != "refs/heads/$branch" ]; then
+    if [ -n "$wt_branch" ]; then
+      current_branch="${wt_branch#refs/heads/}"
+      echo "Refusing --check-run for '$name': $path is on branch '$current_branch', not '$branch'." >&2
+    else
+      echo "Refusing --check-run for '$name': $path is not on branch '$branch' (detached HEAD)." >&2
+    fi
+    echo "For a builder worktree, run: bin/agent-worktree-done $name" >&2
+    exit 1
+  fi
+  resolve_suffix "$path" "$name"
+  check_suffix_not_shared "$target_abs" "$suffix"
+  if [ "$wt_listed" -eq 1 ]; then
+    git worktree remove --force "$path"
+  fi
+  dropdb --if-exists "comeals_test$suffix"
+  dropdb --if-exists "comeals_admin_e2e$suffix"
+  if git rev-parse --verify --quiet "refs/heads/$branch" >/dev/null; then
+    git branch -d "$branch"
+  fi
+  echo "Cleaned up check run $name (dropped comeals_test$suffix and comeals_admin_e2e$suffix if they existed)."
+  exit 0
+fi
+
 branch="agent/$name"
-suffix="_${name//-/_}"
 
 if [ ! -d "$path" ]; then
   echo "No worktree at $path." >&2
@@ -45,6 +209,9 @@ if [ -n "$(git -C "$path" status --porcelain)" ]; then
   echo "Commit them there (or discard them on purpose), then rerun this." >&2
   exit 1
 fi
+
+resolve_suffix "$path" "$name"
+check_suffix_not_shared "$target_abs" "$suffix"
 
 # Count commits the branch has that main does not, BEFORE removing
 # anything, so the closing message below can say what is left to do.
