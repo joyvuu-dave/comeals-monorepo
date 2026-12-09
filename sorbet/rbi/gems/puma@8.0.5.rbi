@@ -79,7 +79,7 @@ class Puma::Binder
   # pkg:gem/puma#lib/puma/binder.rb:59
   def activated_sockets; end
 
-  # pkg:gem/puma#lib/puma/binder.rb:363
+  # pkg:gem/puma#lib/puma/binder.rb:364
   def add_ssl_listener(host, port, ctx, optimize_for_latency = T.unsafe(nil), backlog = T.unsafe(nil)); end
 
   # Tell the server to listen on host +host+, port +port+.
@@ -89,12 +89,12 @@ class Puma::Binder
   # +backlog+ indicates how many unaccepted connections the kernel should
   # allow to accumulate before returning connection refused.
   #
-  # pkg:gem/puma#lib/puma/binder.rb:335
+  # pkg:gem/puma#lib/puma/binder.rb:336
   def add_tcp_listener(host, port, optimize_for_latency = T.unsafe(nil), backlog = T.unsafe(nil)); end
 
   # Tell the server to listen on +path+ as a UNIX domain socket.
   #
-  # pkg:gem/puma#lib/puma/binder.rb:414
+  # pkg:gem/puma#lib/puma/binder.rb:415
   def add_unix_listener(path, umask = T.unsafe(nil), mode = T.unsafe(nil), backlog = T.unsafe(nil)); end
 
   # pkg:gem/puma#lib/puma/binder.rb:147
@@ -103,7 +103,7 @@ class Puma::Binder
   # pkg:gem/puma#lib/puma/binder.rb:68
   def close; end
 
-  # pkg:gem/puma#lib/puma/binder.rb:461
+  # pkg:gem/puma#lib/puma/binder.rb:462
   def close_listeners; end
 
   # @!attribute [r] connected_ports
@@ -134,13 +134,13 @@ class Puma::Binder
   # pkg:gem/puma#lib/puma/binder.rb:59
   def envs; end
 
-  # pkg:gem/puma#lib/puma/binder.rb:394
+  # pkg:gem/puma#lib/puma/binder.rb:395
   def inherit_ssl_listener(fd, ctx); end
 
-  # pkg:gem/puma#lib/puma/binder.rb:356
+  # pkg:gem/puma#lib/puma/binder.rb:357
   def inherit_tcp_listener(host, port, fd); end
 
-  # pkg:gem/puma#lib/puma/binder.rb:449
+  # pkg:gem/puma#lib/puma/binder.rb:450
   def inherit_unix_listener(path, fd); end
 
   # @version 5.0.0
@@ -172,7 +172,7 @@ class Puma::Binder
   def localhost_authority; end
 
   # pkg:gem/puma#lib/puma/binder.rb:316
-  def localhost_authority_context; end
+  def localhost_authority_context(params = T.unsafe(nil)); end
 
   # pkg:gem/puma#lib/puma/binder.rb:153
   def parse(binds, log_writer = T.unsafe(nil), log_msg = T.unsafe(nil)); end
@@ -182,12 +182,12 @@ class Puma::Binder
   # pkg:gem/puma#lib/puma/binder.rb:59
   def proto_env; end
 
-  # pkg:gem/puma#lib/puma/binder.rb:474
+  # pkg:gem/puma#lib/puma/binder.rb:475
   def redirects_for_restart; end
 
   # @version 5.0.0
   #
-  # pkg:gem/puma#lib/puma/binder.rb:481
+  # pkg:gem/puma#lib/puma/binder.rb:482
   def redirects_for_restart_env; end
 
   # Synthesize binds from systemd socket activation
@@ -211,17 +211,17 @@ class Puma::Binder
 
   private
 
-  # pkg:gem/puma#lib/puma/binder.rb:497
+  # pkg:gem/puma#lib/puma/binder.rb:498
   def loc_addr_str(io); end
 
   # @!attribute [r] loopback_addresses
   #
-  # pkg:gem/puma#lib/puma/binder.rb:490
+  # pkg:gem/puma#lib/puma/binder.rb:491
   def loopback_addresses; end
 
   # @version 5.0.0
   #
-  # pkg:gem/puma#lib/puma/binder.rb:507
+  # pkg:gem/puma#lib/puma/binder.rb:508
   def socket_activation_fd(int); end
 end
 
@@ -2743,16 +2743,16 @@ class Puma::ErrorLogger
   # pkg:gem/puma#lib/puma/error_logger.rb:12
   def ioerr; end
 
-  # pkg:gem/puma#lib/puma/error_logger.rb:73
+  # pkg:gem/puma#lib/puma/error_logger.rb:74
   def request_dump(req); end
 
-  # pkg:gem/puma#lib/puma/error_logger.rb:91
+  # pkg:gem/puma#lib/puma/error_logger.rb:92
   def request_headers(req); end
 
-  # pkg:gem/puma#lib/puma/error_logger.rb:96
+  # pkg:gem/puma#lib/puma/error_logger.rb:97
   def request_parsed?(req); end
 
-  # pkg:gem/puma#lib/puma/error_logger.rb:78
+  # pkg:gem/puma#lib/puma/error_logger.rb:79
   def request_title(req); end
 
   # pkg:gem/puma#lib/puma/error_logger.rb:61
@@ -2760,7 +2760,7 @@ class Puma::ErrorLogger
 
   private
 
-  # pkg:gem/puma#lib/puma/error_logger.rb:100
+  # pkg:gem/puma#lib/puma/error_logger.rb:101
   def internal_write(str); end
 
   class << self
@@ -4049,12 +4049,12 @@ class Puma::Runner
 
   # @!attribute [r] app
   #
-  # pkg:gem/puma#lib/puma/runner.rb:170
+  # pkg:gem/puma#lib/puma/runner.rb:171
   def app; end
 
   # @version 5.0.0
   #
-  # pkg:gem/puma#lib/puma/runner.rb:91
+  # pkg:gem/puma#lib/puma/runner.rb:92
   def close_control_listeners; end
 
   # pkg:gem/puma#lib/puma/runner.rb:59
@@ -4066,7 +4066,7 @@ class Puma::Runner
   # pkg:gem/puma#lib/puma/runner.rb:55
   def error(str); end
 
-  # pkg:gem/puma#lib/puma/runner.rb:153
+  # pkg:gem/puma#lib/puma/runner.rb:154
   def load_and_bind; end
 
   # pkg:gem/puma#lib/puma/runner.rb:46
@@ -4078,19 +4078,19 @@ class Puma::Runner
   # pkg:gem/puma#lib/puma/runner.rb:28
   def options; end
 
-  # pkg:gem/puma#lib/puma/runner.rb:95
+  # pkg:gem/puma#lib/puma/runner.rb:96
   def output_header(mode); end
 
-  # pkg:gem/puma#lib/puma/runner.rb:126
+  # pkg:gem/puma#lib/puma/runner.rb:127
   def redirect_io; end
 
-  # pkg:gem/puma#lib/puma/runner.rb:122
+  # pkg:gem/puma#lib/puma/runner.rb:123
   def redirected_io?; end
 
   # pkg:gem/puma#lib/puma/runner.rb:63
   def start_control; end
 
-  # pkg:gem/puma#lib/puma/runner.rb:174
+  # pkg:gem/puma#lib/puma/runner.rb:175
   def start_server; end
 
   # @version 5.0.0
@@ -4104,23 +4104,23 @@ class Puma::Runner
   # pkg:gem/puma#lib/puma/runner.rb:30
   def wakeup!; end
 
-  # pkg:gem/puma#lib/puma/runner.rb:114
+  # pkg:gem/puma#lib/puma/runner.rb:115
   def warn_ruby_mn_threads; end
 
   private
 
   # this method call should always be guarded by `@log_writer.debug?`
   #
-  # pkg:gem/puma#lib/puma/runner.rb:205
+  # pkg:gem/puma#lib/puma/runner.rb:206
   def debug_loaded_extensions(str); end
 
-  # pkg:gem/puma#lib/puma/runner.rb:181
+  # pkg:gem/puma#lib/puma/runner.rb:182
   def ensure_output_directory_exists(path, io_name); end
 
-  # pkg:gem/puma#lib/puma/runner.rb:191
+  # pkg:gem/puma#lib/puma/runner.rb:192
   def stats; end
 
-  # pkg:gem/puma#lib/puma/runner.rb:187
+  # pkg:gem/puma#lib/puma/runner.rb:188
   def utc_iso8601(val); end
 end
 
