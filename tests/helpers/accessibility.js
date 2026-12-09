@@ -52,9 +52,19 @@ function settleAnimations() {
   }
 }
 
+// css-orientation-lock is tagged experimental in axe-core, so the tags
+// above do not include it. Enable it by name before withTags() because
+// AxeBuilder#options() replaces any options set earlier.
+const AXE_EXTRA_RULES = {
+  "css-orientation-lock": { enabled: true },
+};
+
 async function expectAccessible(page) {
   await page.evaluate(settleAnimations);
-  const result = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+  const result = await new AxeBuilder({ page })
+    .options({ rules: AXE_EXTRA_RULES })
+    .withTags(AXE_TAGS)
+    .analyze();
   expect(
     describeViolations(result.violations),
     "axe found accessibility violations on this screen",
@@ -62,10 +72,15 @@ async function expectAccessible(page) {
 }
 
 // Animations would make the focus ring's width read as a value between
-// 0 and its end value for 0.1s after each Tab.
+// 0 and its end value for 0.1s after each Tab. Also hide the focus ring
+// cleanly while walkWithTab takes the "without ring" picture of a stop.
 async function stopTransitions(page) {
+  const sel = "[data-hide-focus-ring]".repeat(6);
   await page.addStyleTag({
-    content: "*, *::before, *::after { transition: none !important; }",
+    content: [
+      "*, *::before, *::after { transition: none !important; }",
+      `${sel}, ${sel}::before, ${sel}::after { outline: none !important; }`,
+    ].join("\n"),
   });
 }
 
@@ -73,16 +88,128 @@ async function stopTransitions(page) {
 // element is marked with data-tab-stop, so the walk knows when the
 // focus comes back to an element it has seen, and missedByTab can tell
 // which elements the walk reached.
+//
+// Checks that the element carrying the focus ring is visible, not
+// clipped away, inside what its clipping parents show, and has a CSS
+// outline at least 2px wide. Also returns the viewport clip around it
+// so walkWithTab can check that pixels of the ring are really drawn.
 function readFocus(index) {
   const el = window.document.activeElement;
   if (!el || el === window.document.body) return { none: true };
   if (el.hasAttribute("data-tab-stop")) return { seenBefore: true };
   el.setAttribute("data-tab-stop", String(index));
-  // A calendar entry draws its ring around the whole entry, not the
-  // link inside it, because the entry's text box cuts off what
-  // overflows it (styles.css).
-  const ringed = el.closest(".rbc-event") || el;
-  const style = window.getComputedStyle(ringed);
+
+  // Some controls draw their focus ring on a visible neighbor or
+  // wrapper instead of the focused element itself:
+  // - A calendar entry draws its ring on .rbc-event because the text
+  //   box inside it clips overflow (styles.css).
+  // - A switch hides its checkbox and draws its ring on label::before.
+  // - An Extras checkbox (pretty-checkbox) hides its input with
+  //   opacity: 0 and draws its ring on .state label::before.
+  let host = el;
+  let pseudo = null;
+  const rbcEvent = el.closest(".rbc-event");
+  const pretty = el.closest(".pretty");
+  if (rbcEvent) {
+    host = rbcEvent;
+  } else if (el.matches(".switch input")) {
+    const label = (el.labels && el.labels[0]) || el.nextElementSibling;
+    if (label) {
+      host = label;
+      pseudo = "::before";
+    }
+  } else if (pretty) {
+    const label = pretty.querySelector(".state label");
+    if (label) {
+      host = label;
+      pseudo = "::before";
+    }
+  }
+
+  for (const prev of window.document.querySelectorAll("[data-ring-host]")) {
+    prev.removeAttribute("data-ring-host");
+  }
+  host.setAttribute("data-ring-host", "1");
+
+  const ringStyle = window.getComputedStyle(host, pseudo);
+  const outlineWidth = parseFloat(ringStyle.outlineWidth) || 0;
+  const outlineOffset = parseFloat(ringStyle.outlineOffset) || 0;
+  const hasOutline =
+    ringStyle.outlineStyle !== "none" &&
+    outlineWidth >= 2 &&
+    ringStyle.outlineColor !== "transparent" &&
+    !/^rgba\(\s*\d+,\s*\d+,\s*\d+,\s*0\s*\)$/.test(ringStyle.outlineColor);
+
+  const visible = host.checkVisibility({
+    opacityProperty: true,
+    visibilityProperty: true,
+  });
+
+  let clippedSelf = false;
+  for (
+    let node = host;
+    node && node !== window.document.documentElement;
+    node = node.parentElement
+  ) {
+    const s = window.getComputedStyle(node);
+    if (s.clipPath !== "none" || s.clip === "rect(0px, 0px, 0px, 0px)") {
+      clippedSelf = true;
+      break;
+    }
+  }
+  if (
+    pseudo &&
+    (ringStyle.clipPath !== "none" ||
+      ringStyle.clip === "rect(0px, 0px, 0px, 0px)" ||
+      parseFloat(ringStyle.opacity) === 0 ||
+      ringStyle.visibility === "hidden")
+  ) {
+    clippedSelf = true;
+  }
+
+  const rect = host.getBoundingClientRect();
+  const boxWidth = pseudo
+    ? parseFloat(ringStyle.width) || rect.width
+    : rect.width;
+  const boxHeight = pseudo
+    ? parseFloat(ringStyle.height) || rect.height
+    : rect.height;
+  const largeEnough = boxWidth >= 4 && boxHeight >= 4;
+
+  // The part of host that its clipping parents leave visible.
+  let vLeft = rect.left;
+  let vTop = rect.top;
+  let vRight = rect.right;
+  let vBottom = rect.bottom;
+  for (let p = host.parentElement; p; p = p.parentElement) {
+    const s = window.getComputedStyle(p);
+    if (s.overflowX !== "visible" || s.overflowY !== "visible") {
+      const c = p.getBoundingClientRect();
+      vLeft = Math.max(vLeft, c.left);
+      vTop = Math.max(vTop, c.top);
+      vRight = Math.min(vRight, c.right);
+      vBottom = Math.min(vBottom, c.bottom);
+    }
+  }
+  const insideParents = vRight - vLeft >= 4 && vBottom - vTop >= 4;
+
+  const styleOk =
+    hasOutline && visible && !clippedSelf && largeEnough && insideParents;
+
+  // Clip box around the control and its outline, clamped to the
+  // viewport, so walkWithTab can compare pixels with and without the
+  // outline.
+  const pad = Math.ceil(Math.max(outlineOffset, 0) + outlineWidth + 6);
+  const frame = pretty ? pretty.getBoundingClientRect() : rect;
+  const x = Math.max(0, Math.floor(frame.left - pad));
+  const y = Math.max(0, Math.floor(frame.top - pad));
+  const right = Math.min(window.innerWidth, Math.ceil(frame.right + pad));
+  const bottom = Math.min(window.innerHeight, Math.ceil(frame.bottom + pad));
+  const clip =
+    right - x > 0 && bottom - y > 0
+      ? { x, y, width: right - x, height: bottom - y }
+      : null;
+
   return {
     tag: el.tagName.toLowerCase(),
     name: (
@@ -95,8 +222,46 @@ function readFocus(index) {
       .trim()
       .replace(/\s+/g, " ")
       .slice(0, 60),
-    ring: style.outlineStyle !== "none" && parseFloat(style.outlineWidth) >= 2,
+    ring: styleOk,
+    clip,
   };
+}
+
+// Count pixels that changed noticeably between two PNG screenshots of
+// the same clip, decoded in the browser's canvas so no PNG library is
+// needed.
+async function countChangedPixels(page, beforeBase64, afterBase64) {
+  return page.evaluate(
+    async ([aB64, bB64]) => {
+      async function toImageData(b64) {
+        const bytes = window.Uint8Array.from(window.atob(b64), (c) =>
+          c.charCodeAt(0),
+        );
+        const bitmap = await window.createImageBitmap(
+          new window.Blob([bytes], { type: "image/png" }),
+        );
+        const canvas = window.document.createElement("canvas");
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      }
+      const a = await toImageData(aB64);
+      const b = await toImageData(bB64);
+      let changed = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        const diff =
+          Math.abs(a[i] - b[i]) +
+          Math.abs(a[i + 1] - b[i + 1]) +
+          Math.abs(a[i + 2] - b[i + 2]);
+        if (diff > 60) changed++;
+      }
+      return changed;
+    },
+    [beforeBase64, afterBase64],
+  );
 }
 
 // The key that moves to the next control. Safari, by default, stops
@@ -117,7 +282,39 @@ async function walkWithTab(page, { maxPresses = 250 } = {}) {
     await page.keyboard.press(key);
     const stop = await page.evaluate(readFocus, i);
     if (stop.seenBefore) return stops;
-    if (!stop.none) stops.push(stop);
+    if (stop.none) continue;
+    let ring = stop.ring;
+    if (ring && stop.clip) {
+      const withRing = await page.screenshot({
+        clip: stop.clip,
+        caret: "hide",
+      });
+      await page.evaluate(() => {
+        const host = window.document.querySelector("[data-ring-host]");
+        if (host) host.setAttribute("data-hide-focus-ring", "1");
+      });
+      const withoutRing = await page.screenshot({
+        clip: stop.clip,
+        caret: "hide",
+      });
+      await page.evaluate(() => {
+        const host = window.document.querySelector("[data-ring-host]");
+        if (host) host.removeAttribute("data-hide-focus-ring");
+      });
+      if (withRing.equals(withoutRing)) {
+        ring = false;
+      } else {
+        const changed = await countChangedPixels(
+          page,
+          withRing.toString("base64"),
+          withoutRing.toString("base64"),
+        );
+        if (changed < 20) ring = false;
+      }
+    } else if (ring && !stop.clip) {
+      ring = false;
+    }
+    stops.push({ tag: stop.tag, name: stop.name, ring });
   }
   throw new Error(
     `the focus did not come back to the first stop in ${maxPresses} presses of Tab`,
@@ -297,6 +494,8 @@ async function layoutProblems(page, scope = "body") {
 }
 
 module.exports = {
+  AXE_TAGS,
+  AXE_EXTRA_RULES,
   findLayoutProblems,
   layoutProblems,
   expectAccessible,

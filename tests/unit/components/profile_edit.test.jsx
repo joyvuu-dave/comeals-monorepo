@@ -93,6 +93,24 @@ describe("ProfileEdit", () => {
     expect(screen.queryByText(/Not changed yet/)).toBeNull();
   });
 
+  it("sets autocomplete on the resident and child fields", async () => {
+    renderForm();
+    await loaded();
+
+    expect(document.getElementById("profile-name")).toHaveAttribute(
+      "autocomplete",
+      "name",
+    );
+    expect(document.getElementById("profile-email")).toHaveAttribute(
+      "autocomplete",
+      "email",
+    );
+    expect(document.getElementById("profile-child-9-name")).toHaveAttribute(
+      "autocomplete",
+      "off",
+    );
+  });
+
   it("shows why the form stays empty when the profile does not load", async () => {
     axios.get.mockRejectedValue({
       response: {

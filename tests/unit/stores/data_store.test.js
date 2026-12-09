@@ -1667,6 +1667,31 @@ describe("DataStore", () => {
       store.setIsOnline(true);
       expect(store.isOnline).toBe(true);
     });
+
+    it("says nothing on initial online load, and announces changes once", async () => {
+      const toastStore = (
+        await import("../../../app/frontend/src/stores/toast_store")
+      ).default;
+      toastStore.clearAll();
+      const store = createDataStore();
+      expect(toastStore.politeAnnouncement).toBeNull();
+
+      store.setIsOnline(true);
+      expect(toastStore.politeAnnouncement).toBeNull();
+
+      store.setIsOnline(false);
+      const firstId = toastStore.politeAnnouncement?.id;
+      expect(toastStore.politeAnnouncement?.message).toBe("You are offline");
+
+      // Setting the same state again does not announce twice.
+      store.setIsOnline(false);
+      expect(toastStore.politeAnnouncement?.id).toBe(firstId);
+
+      store.setIsOnline(true);
+      expect(toastStore.politeAnnouncement?.message).toBe("Back online");
+      expect(toastStore.politeAnnouncement?.id).not.toBe(firstId);
+      toastStore.clearAll();
+    });
   });
 
   // The idle timer reads these two to know that a move inside the app

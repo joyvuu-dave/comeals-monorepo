@@ -70,7 +70,7 @@ function moreLabel(count) {
 var ToastContainer = observer(function ToastContainer() {
   var shown = toastStore.shown;
   var hidden = toastStore.hiddenCount;
-  var polite = toastStore.newestNotError;
+  var polite = toastStore.politeAnnouncement;
   var boxRef = useRef(null);
   var showing = shown.length > 0;
 

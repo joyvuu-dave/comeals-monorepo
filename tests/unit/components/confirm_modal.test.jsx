@@ -34,9 +34,11 @@ describe("ConfirmModal", () => {
     expect(screen.queryByText("Really delete?")).not.toBeInTheDocument();
   });
 
-  it("shows the message with the labels it was given", () => {
+  it("shows the message with the labels it was given and names the dialog with the question", () => {
     renderModal({ cancelLabel: "Keep editing", confirmLabel: "Discard" });
-    expect(screen.getByText("Really delete?")).toBeInTheDocument();
+    expect(
+      screen.getByRole("dialog", { name: "Really delete?" }),
+    ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Keep editing" }),
     ).toBeInTheDocument();
@@ -150,6 +152,191 @@ describe("ConfirmModal", () => {
     it("outside a dialog, focus stays on the page", () => {
       confirmThenDisable(false);
       expect(document.body).toHaveFocus();
+    });
+
+    it("focus goes to an underlying dialog when the opener was removed while open", () => {
+      function RemovablePage({ inDialog, open, showOpener }) {
+        const opener = showOpener ? (
+          <button data-testid="opener">Day 15</button>
+        ) : null;
+        return (
+          <div>
+            {inDialog ? (
+              <div role="dialog" tabIndex={-1} data-testid="form">
+                {opener}
+              </div>
+            ) : (
+              opener
+            )}
+            <ConfirmModal isOpen={open} {...props} />
+          </div>
+        );
+      }
+
+      const { rerender } = render(
+        <RemovablePage inDialog={true} open={false} showOpener={true} />,
+      );
+      screen.getByTestId("opener").focus();
+      rerender(<RemovablePage inDialog={true} open={true} showOpener={true} />);
+      expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+
+      // The opener is removed while the question is open (as when a Day
+      // picker closes underneath the discard question), then the question
+      // closes.
+      rerender(
+        <RemovablePage inDialog={true} open={true} showOpener={false} />,
+      );
+      rerender(
+        <RemovablePage inDialog={true} open={false} showOpener={false} />,
+      );
+      expect(screen.getByTestId("form")).toHaveFocus();
+    });
+
+    it("does not throw when the opener was removed and no dialog is underneath", () => {
+      function RemovableNoDialog({ open, showOpener }) {
+        return (
+          <div>
+            {showOpener ? <button data-testid="opener">Day 15</button> : null}
+            <ConfirmModal isOpen={open} {...props} />
+          </div>
+        );
+      }
+
+      const { rerender } = render(
+        <RemovableNoDialog open={false} showOpener={true} />,
+      );
+      screen.getByTestId("opener").focus();
+      rerender(<RemovableNoDialog open={true} showOpener={true} />);
+      rerender(<RemovableNoDialog open={true} showOpener={false} />);
+      rerender(<RemovableNoDialog open={false} showOpener={false} />);
+      expect(document.body).toHaveFocus();
+    });
+
+    it("focus goes to an underlying dialog when body had focus on open and at close", () => {
+      const { rerender } = render(
+        <div>
+          <div role="dialog" tabIndex={-1} data-testid="form" />
+          <ConfirmModal isOpen={false} {...props} />
+        </div>,
+      );
+      document.body.focus();
+      expect(document.body).toHaveFocus();
+
+      rerender(
+        <div>
+          <div role="dialog" tabIndex={-1} data-testid="form" />
+          <ConfirmModal isOpen={true} {...props} />
+        </div>,
+      );
+      const cancelBtn = screen.getByRole("button", { name: "Cancel" });
+      expect(cancelBtn).toHaveFocus();
+
+      // Blur Cancel before closing so document.activeElement is already
+      // document.body when the close effect runs (as in WebKit after
+      // clicking the question text).
+      cancelBtn.blur();
+      expect(document.body).toHaveFocus();
+
+      rerender(
+        <div>
+          <div role="dialog" tabIndex={-1} data-testid="form" />
+          <ConfirmModal isOpen={false} {...props} />
+        </div>,
+      );
+      expect(screen.getByTestId("form")).toHaveFocus();
+    });
+
+    it("focus goes to the remaining dialog when the opener's own dialog subtree was removed", () => {
+      function NestedDialogsPage({ open, showInner }) {
+        return (
+          <div>
+            <div role="dialog" tabIndex={-1} data-testid="outer-dialog" />
+            {showInner && (
+              <div role="dialog" tabIndex={-1} data-testid="inner-dialog">
+                <button data-testid="opener">Inner button</button>
+              </div>
+            )}
+            <ConfirmModal isOpen={open} {...props} />
+          </div>
+        );
+      }
+
+      const { rerender } = render(
+        <NestedDialogsPage open={false} showInner={true} />,
+      );
+      screen.getByTestId("opener").focus();
+      rerender(<NestedDialogsPage open={true} showInner={true} />);
+      expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+
+      // Remove the entire inner dialog subtree while ConfirmModal is open,
+      // then close ConfirmModal. opener.closest('[role="dialog"]') still
+      // finds the detached inner dialog, so ConfirmModal must check
+      // opener.isConnected and focus the remaining outer dialog instead.
+      rerender(<NestedDialogsPage open={true} showInner={false} />);
+      rerender(<NestedDialogsPage open={false} showInner={false} />);
+      expect(screen.getByTestId("outer-dialog")).toHaveFocus();
+    });
+
+    it("focus goes to the topmost underlying dialog when two dialogs are underneath", () => {
+      function TwoDialogsPage({ open, showOpener }) {
+        return (
+          <div>
+            <div role="dialog" tabIndex={-1} data-testid="bottom-dialog" />
+            <div role="dialog" tabIndex={-1} data-testid="top-dialog">
+              {showOpener ? <button data-testid="opener">Open</button> : null}
+            </div>
+            <ConfirmModal isOpen={open} {...props} />
+          </div>
+        );
+      }
+
+      const { rerender } = render(
+        <TwoDialogsPage open={false} showOpener={true} />,
+      );
+      screen.getByTestId("opener").focus();
+      rerender(<TwoDialogsPage open={true} showOpener={true} />);
+      rerender(<TwoDialogsPage open={true} showOpener={false} />);
+      rerender(<TwoDialogsPage open={false} showOpener={false} />);
+      expect(screen.getByTestId("top-dialog")).toHaveFocus();
+    });
+
+    it("skips its own dialog when looking for an underlying dialog", () => {
+      const { rerender } = render(
+        <div>
+          <div role="dialog" tabIndex={-1} data-testid="form" />
+          <ConfirmModal isOpen={false} {...props} />
+        </div>,
+      );
+      document.body.focus();
+      rerender(
+        <div>
+          <div role="dialog" tabIndex={-1} data-testid="form" />
+          <ConfirmModal isOpen={true} {...props} />
+        </div>,
+      );
+      const ownLabelledBy = screen
+        .getByRole("dialog", { name: "Really delete?" })
+        .getAttribute("aria-labelledby");
+      // Place a dialog carrying the confirm modal's own aria-labelledby
+      // after the underlying dialog, as when the confirm modal is still
+      // in the document while closing.
+      const closingOwn = document.createElement("div");
+      closingOwn.setAttribute("role", "dialog");
+      closingOwn.setAttribute("aria-labelledby", ownLabelledBy);
+      closingOwn.tabIndex = -1;
+      document.body.appendChild(closingOwn);
+
+      try {
+        rerender(
+          <div>
+            <div role="dialog" tabIndex={-1} data-testid="form" />
+            <ConfirmModal isOpen={false} {...props} />
+          </div>,
+        );
+        expect(screen.getByTestId("form")).toHaveFocus();
+      } finally {
+        closingOwn.remove();
+      }
     });
   });
 

@@ -40,6 +40,12 @@ import path from "node:path";
 
 const require = createRequire(import.meta.url);
 const { findLayoutProblems } = require("../helpers/accessibility.js");
+const {
+  createSignalHandler,
+  runWithCleanup,
+} = require("../helpers/ios_cleanup.js");
+const { pickSimulators } = require("../helpers/ios_runtime.js");
+const { waitForSafariDriver } = require("../helpers/safaridriver_wait.js");
 const ports = require("../helpers/ports.js");
 
 const ROOT = path.resolve(
@@ -52,8 +58,11 @@ const auth = JSON.parse(
   fs.readFileSync(path.join(ROOT, "tmp/integration_auth.json"), "utf-8"),
 );
 
-// The newest iOS runtime installed, and on it one phone and one iPad.
-// The iPhone 17 is 402 CSS pixels wide, the iPad mini 744 upright.
+// The newest iOS runtime that has an available device and is readable
+// by safaridriver (not mounted under cryptexd, #330), unless
+// IOS_SIMULATOR_RUNTIME picks one by version or identifier. On that
+// runtime, one phone and one iPad: the iPhone 17 is 402 CSS pixels
+// wide, the iPad mini 744 upright.
 const DEVICES = ["iPhone 17", "iPad mini (A17 Pro)"];
 // Each text setting: its name in the results, the -webkit-text-size-adjust
 // it sets, the Larger Text setting, and the root font size the app must
@@ -137,27 +146,15 @@ function simulators() {
       },
     ),
   );
-  const runtimes = Object.keys(list.devices)
-    .filter((r) => r.includes("SimRuntime.iOS"))
-    .sort((a, b) => {
-      const v = (r) => r.split("iOS-")[1].split("-").map(Number);
-      const [x, y] = [v(a), v(b)];
-      return y[0] - x[0] || (y[1] || 0) - (x[1] || 0);
-    });
-  if (runtimes.length === 0) {
-    throw new Error(
-      "No iOS simulator runtime is installed (Xcode → Settings → Components).",
-    );
-  }
-  const devices = list.devices[runtimes[0]];
-  return DEVICES.map((name) => {
-    const device = devices.find((d) => d.name === name);
-    if (!device) {
-      throw new Error(
-        `No "${name}" simulator on ${runtimes[0]}. Add it in Xcode → Window → Devices and Simulators.`,
-      );
-    }
-    return device;
+  const runtimes = JSON.parse(
+    execFileSync("xcrun", ["simctl", "runtime", "list", "-j"], {
+      encoding: "utf-8",
+    }),
+  );
+  return pickSimulators(list.devices, DEVICES, {
+    runtimeList: runtimes,
+    requestedRuntime: process.env.IOS_SIMULATOR_RUNTIME,
+    onSkip: (line) => console.log(line),
   });
 }
 
@@ -187,21 +184,36 @@ function freePort() {
   });
 }
 
+// Shared live state for signal cleanup. driverChild is recorded right
+// after spawn so a signal during the up-to-60-second startup wait kills
+// safaridriver too. device stays set until simctl shutdown succeeds.
+const activeState = {
+  device: null,
+  driverChild: null,
+  handling: false,
+};
+
 async function startSafariDriver() {
   const port = await freePort();
   const child = spawn("safaridriver", ["-p", String(port)], {
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "pipe"],
   });
-  for (let i = 0; i < 50; i++) {
-    try {
-      await fetch(`http://localhost:${port}/status`);
-      return { port, child };
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
+  activeState.driverChild = child;
+  try {
+    const { elapsedMs, getOutput } = await waitForSafariDriver({
+      child,
+      url: `http://localhost:${port}/status`,
+    });
+    return { port, child, elapsedMs, getOutput };
+  } catch (error) {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
     }
+    if (activeState.driverChild === child) {
+      activeState.driverChild = null;
+    }
+    throw error;
   }
-  child.kill();
-  throw new Error("safaridriver did not start");
 }
 
 // A minimal WebDriver client: the four commands this check needs.
@@ -373,17 +385,53 @@ async function check(session, screen, setting, fieldWidths) {
   return problems;
 }
 
+// Handle SIGINT, SIGTERM, and SIGHUP directly in Node so Ctrl-C, a
+// closed terminal window, or a stop sent to the process group kills
+// safaridriver, resets text size, shuts down the booted simulator, and
+// ends Node by that same signal.
+//
+// Left out on purpose: a signal sent to bin/test-integration alone (and
+// not to its process group) does not reach Node. Then the script ends,
+// the Rails test server stops, every screen fails, and checkDevice
+// shuts the simulators down in its normal cleanup. A signal that comes
+// while a synchronous execFileSync command runs is handled when that
+// command has returned.
+const signalHandler = createSignalHandler(activeState, {
+  resetContentSize: (device) => contentSize(device, DEFAULT_CONTENT_SIZE),
+  shutdownDevice: (device) =>
+    execFileSync("xcrun", ["simctl", "shutdown", device.udid]),
+});
+signalHandler.install(process);
+
 async function checkDevice(device, failures) {
-  boot(device);
-  // One safaridriver for each device: it drives one simulator at a time.
-  const driver = await startSafariDriver();
+  let driver = null;
+  let session = null;
   let checked = 0;
+  let hadScreenError = false;
+  let printedDriverOutput = false;
   // Each form field's width at normal text, by screen, for this device.
   // TEXT_SETTINGS lists normal text first, so it is measured first.
   const fieldWidths = new Map();
-  try {
-    const session = await webdriver(driver.port).open(device.udid);
-    try {
+
+  function printDriverOutputOnce() {
+    if (printedDriverOutput) return;
+    const driverOut = driver && driver.getOutput();
+    if (driverOut) {
+      printedDriverOutput = true;
+      console.error(`safaridriver output:\n${driverOut}`);
+    }
+  }
+
+  activeState.device = device;
+  return runWithCleanup(
+    async () => {
+      boot(device);
+      // One safaridriver for each device: it drives one simulator at a time.
+      driver = await startSafariDriver();
+      console.log(
+        `  ${device.name}: safaridriver answered in ${driver.elapsedMs} ms`,
+      );
+      session = await webdriver(driver.port).open(device.udid);
       for (const setting of TEXT_SETTINGS) {
         contentSize(device, setting.contentSize);
         for (const screen of SCREENS) {
@@ -392,6 +440,7 @@ async function checkDevice(device, failures) {
           try {
             problems = await check(session, screen, setting, fieldWidths);
           } catch (error) {
+            hadScreenError = true;
             problems = [error.message];
           }
           const file = `${device.name}-${setting.name}-${screen.name}`.replace(
@@ -411,15 +460,45 @@ async function checkDevice(device, failures) {
           }
         }
       }
-    } finally {
-      await session.close();
-    }
-  } finally {
-    driver.child.kill();
-    contentSize(device, DEFAULT_CONTENT_SIZE);
-    execFileSync("xcrun", ["simctl", "shutdown", device.udid]);
-  }
-  return checked;
+      if (hadScreenError) {
+        printDriverOutputOnce();
+      }
+      return checked;
+    },
+    [
+      {
+        label: "session.close",
+        run: async () => {
+          if (session) await session.close();
+        },
+      },
+      {
+        label: "kill safaridriver",
+        run: () => {
+          if (driver) {
+            driver.child.kill();
+            if (activeState.driverChild === driver.child) {
+              activeState.driverChild = null;
+            }
+          }
+        },
+      },
+      {
+        label: "reset text size",
+        run: () => contentSize(device, DEFAULT_CONTENT_SIZE),
+      },
+      {
+        label: "simctl shutdown",
+        run: () => {
+          execFileSync("xcrun", ["simctl", "shutdown", device.udid]);
+          activeState.device = null;
+        },
+      },
+    ],
+    {
+      onError: () => printDriverOutputOnce(),
+    },
+  );
 }
 
 // Screens that fail today, each with the issue that will fix it. A

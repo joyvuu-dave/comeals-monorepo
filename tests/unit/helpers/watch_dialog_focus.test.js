@@ -61,6 +61,67 @@ describe("watchDialogFocus", () => {
     expect(button).toHaveFocus();
   });
 
+  // A blur handler that adds or removes elements inside the dialog runs
+  // while activeElement is briefly <body> before the browser finishes
+  // moving focus to relatedTarget. MutationObserver must not hijack that
+  // move, and after focus arrives, removing the focused control must
+  // still return focus to the dialog right away.
+  it("does not hijack a focus move when a blur handler mutates dialog children", async () => {
+    const popup = document.createElement("div");
+    dialog.append(popup);
+    const dialogFocusSpy = vi.spyOn(dialog, "focus");
+    field.focus();
+
+    field.addEventListener("focusout", () => {
+      popup.remove();
+    });
+    field.blur();
+    field.dispatchEvent(
+      new FocusEvent("focusout", { bubbles: true, relatedTarget: button }),
+    );
+    await Promise.resolve();
+    expect(dialogFocusSpy).not.toHaveBeenCalled();
+
+    button.focus();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(button).toHaveFocus();
+    expect(dialogFocusSpy).not.toHaveBeenCalled();
+
+    // After focus arrives at button, removing button still refocuses
+    // the dialog immediately in the MutationObserver microtask.
+    button.remove();
+    await Promise.resolve();
+    expect(dialog).toHaveFocus();
+  });
+
+  // When focus moves from the dialog to an element outside it, no
+  // focusin event reaches the dialog. The timer must still clear the
+  // moving-focus flag, or the MutationObserver stays turned off forever.
+  it("clears the moving-focus flag in the timer when focus leaves the dialog", async () => {
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    try {
+      field.focus();
+      field.dispatchEvent(
+        new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }),
+      );
+      outside.focus();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      outside.remove();
+      expect(document.body).toHaveFocus();
+
+      const marker = document.createElement("span");
+      dialog.append(marker);
+      marker.remove();
+      await Promise.resolve();
+
+      expect(dialog).toHaveFocus();
+    } finally {
+      outside.remove();
+    }
+  });
+
   // react-modal calls it with null when the dialog closes.
   it("does nothing when the dialog closes", () => {
     expect(() => watchDialogFocus(null)).not.toThrow();

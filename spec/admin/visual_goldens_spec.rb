@@ -72,17 +72,23 @@ RSpec.describe 'admin visual goldens' do
                        "record goldens for #{missing.join(', ')} (see tests/admin/visual.spec.js)"
   end
 
-  # Playwright never deletes a golden. So a page taken out of the visual
-  # spec's lists keeps its PNG files, the example above stays green, and
-  # nothing photographs that page. This one reads the lists themselves.
+  # Playwright never deletes a golden. So a page taken out of the page
+  # lists keeps its PNG files, the example above stays green, and
+  # nothing photographs that page. This one reads the shared lists and
+  # checks that the visual spec imports and walks both.
   it 'has every admin page in the visual spec, which photographs each one' do
-    source = Rails.root.join('tests/admin/visual.spec.js').read
+    pages_source = Rails.root.join('tests/admin/pages.js').read
     listed = %w[SIGNED_OUT_PAGES SIGNED_IN_PAGES].flat_map do |list|
-      body = source[/^const #{list} = \[\n(.*?)^\];/m, 1]
-      expect(body).not_to be_nil, "tests/admin/visual.spec.js has no #{list} list"
+      body = pages_source[/^const #{list} = \[\n(.*?)^\];/m, 1]
+      expect(body).not_to be_nil, "tests/admin/pages.js has no #{list} list"
       # An entry is one line, or several when prettier splits a long one.
       body.to_s.scan(/^\s*\[\s*"([^"]+)",/).flatten
     end
+
+    spec_source = Rails.root.join('tests/admin/visual.spec.js').read
+    expect(spec_source).to include('require("./pages")')
+    expect(spec_source).to include('of SIGNED_OUT_PAGES')
+    expect(spec_source).to include('of SIGNED_IN_PAGES')
 
     expect(listed.map { |name| name.tr('_', '-') }).to match_array(golden_names)
   end

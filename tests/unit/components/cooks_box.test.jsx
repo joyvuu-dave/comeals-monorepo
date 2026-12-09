@@ -169,6 +169,21 @@ describe("CooksBox", () => {
     expect(screen.getByRole("checkbox", { name: "No cost" })).toBeDisabled();
   });
 
+  it("names the cost field after the row's cook, and leaves a blank row as Set meal cost", () => {
+    renderBox(
+      makeEditStore([
+        makeBill({ id: "1" }),
+        makeBill({ id: "2", resident: null, resident_id: "" }),
+      ]),
+    );
+    expect(
+      screen.getByRole("textbox", { name: "Set meal cost for Alice" }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("textbox", { name: "Set meal cost" }),
+    ).toBeDisabled();
+  });
+
   it("reads the empty choice as No cook, not the shrug's characters", () => {
     renderBox(makeEditStore([makeBill({ resident: null, resident_id: "" })]));
     expect(screen.getByRole("option", { name: "No cook" })).toHaveTextContent(
@@ -183,7 +198,7 @@ describe("CooksBox", () => {
       screen.getByRole("combobox", { name: "Select meal cook" }),
     ).toBeDisabled();
     expect(
-      screen.getByRole("textbox", { name: "Set meal cost" }),
+      screen.getByRole("textbox", { name: "Set meal cost for Alice" }),
     ).toBeDisabled();
     expect(screen.getByRole("checkbox")).toBeDisabled();
   });
@@ -194,7 +209,7 @@ describe("CooksBox", () => {
       screen.getByRole("combobox", { name: "Select meal cook" }),
     ).toBeDisabled();
     expect(
-      screen.getByRole("textbox", { name: "Set meal cost" }),
+      screen.getByRole("textbox", { name: "Set meal cost for Alice" }),
     ).toBeDisabled();
     expect(screen.getByRole("checkbox")).toBeDisabled();
   });
@@ -208,7 +223,7 @@ describe("CooksBox", () => {
       screen.getByRole("combobox", { name: "Select meal cook" }),
     ).toBeDisabled();
     expect(
-      screen.getByRole("textbox", { name: "Set meal cost" }),
+      screen.getByRole("textbox", { name: "Set meal cost for Alice" }),
     ).toBeDisabled();
     expect(screen.getByRole("checkbox")).toBeDisabled();
   });
@@ -222,7 +237,9 @@ describe("CooksBox", () => {
     const store = makeEditStore([bill]);
     renderBox(store);
 
-    fireEvent.focus(screen.getByRole("textbox", { name: "Set meal cost" }));
+    fireEvent.focus(
+      screen.getByRole("textbox", { name: "Set meal cost for Alice" }),
+    );
 
     expect(store.restartBillRowWait).toHaveBeenCalledTimes(1);
     expect(store.restartBillRowWait).toHaveBeenCalledWith(bill);
@@ -234,7 +251,7 @@ describe("CooksBox", () => {
       screen.getByRole("combobox", { name: "Select meal cook" }),
     ).toBeDisabled();
     expect(
-      screen.getByRole("textbox", { name: "Set meal cost" }),
+      screen.getByRole("textbox", { name: "Set meal cost for Alice" }),
     ).toBeDisabled();
     expect(screen.getByRole("checkbox")).toBeDisabled();
   });
@@ -250,9 +267,10 @@ describe("CooksBox", () => {
         makeBill({ id: "2", resident: null, resident_id: "" }),
       ]),
     );
-    const [cooksCost, blankCost] = screen.getAllByRole("textbox", {
-      name: "Set meal cost",
+    const cooksCost = screen.getByRole("textbox", {
+      name: "Set meal cost for Alice",
     });
+    const blankCost = screen.getByRole("textbox", { name: "Set meal cost" });
     expect(cooksCost).toBeEnabled();
     expect(blankCost).toBeDisabled();
   });
@@ -268,6 +286,20 @@ describe("CooksBox", () => {
       name: "Erase Alice's $12.00?",
     });
     expect(confirm).toHaveTextContent("Erase Alice’s $12.00?");
+  });
+
+  it("No and Escape on the no-cost confirm return focus to the No cost switch", () => {
+    const bill = makeBill({ amount: "12.00" });
+    renderBox(makeEditStore([bill]));
+    const noCost = screen.getByRole("checkbox", { name: "No cost for Alice" });
+
+    fireEvent.click(noCost);
+    fireEvent.click(screen.getByRole("button", { name: "No" }));
+    expect(noCost).toHaveFocus();
+
+    fireEvent.click(noCost);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(noCost).toHaveFocus();
   });
 
   it("No keeps the typed cost", () => {
@@ -328,7 +360,9 @@ describe("CooksBox", () => {
     });
     const store = makeEditStore([bill]);
     renderBox(store);
-    const input = screen.getByRole("textbox", { name: "Set meal cost" });
+    const input = screen.getByRole("textbox", {
+      name: "Set meal cost for Alice",
+    });
 
     fireEvent.change(input, { target: { value: "12.34" } });
     expect(bill.setAmount).toHaveBeenCalledWith("12.34");
@@ -360,7 +394,9 @@ describe("CooksBox", () => {
   // still brings up the keyboard with a decimal point on a phone.
   it("is a text field with a decimal keyboard", () => {
     renderBox(makeEditStore([makeBill()]));
-    const input = screen.getByRole("textbox", { name: "Set meal cost" });
+    const input = screen.getByRole("textbox", {
+      name: "Set meal cost for Alice",
+    });
     expect(input).toHaveAttribute("type", "text");
     expect(input).toHaveAttribute("inputmode", "decimal");
   });
@@ -371,7 +407,9 @@ describe("CooksBox", () => {
   it("keeps a cost that is half typed, and stores what it means", () => {
     const bill = billThatStores();
     renderBox(makeEditStore([bill]));
-    const input = screen.getByRole("textbox", { name: "Set meal cost" });
+    const input = screen.getByRole("textbox", {
+      name: "Set meal cost for Alice",
+    });
 
     for (const [typed, meant] of [
       [".", ""],
@@ -387,7 +425,9 @@ describe("CooksBox", () => {
   it("keeps a dot typed after the dollars", () => {
     const bill = billThatStores();
     renderBox(makeEditStore([bill]));
-    const input = screen.getByRole("textbox", { name: "Set meal cost" });
+    const input = screen.getByRole("textbox", {
+      name: "Set meal cost for Alice",
+    });
 
     fireEvent.change(input, { target: { value: "7" } });
     fireEvent.change(input, { target: { value: "7." } });
@@ -401,7 +441,9 @@ describe("CooksBox", () => {
   it("refuses a key that no more typing could make a cost", () => {
     const bill = billThatStores({ amount: "7" });
     renderBox(makeEditStore([bill]));
-    const input = screen.getByRole("textbox", { name: "Set meal cost" });
+    const input = screen.getByRole("textbox", {
+      name: "Set meal cost for Alice",
+    });
 
     for (const typed of ["7a", "-7", "7.5.", "$7", "7,5", "12345"]) {
       fireEvent.change(input, { target: { value: typed } });
@@ -416,7 +458,9 @@ describe("CooksBox", () => {
   it("shows the store's amount once it no longer matches the typing", () => {
     const bill = billThatStores();
     renderBox(makeEditStore([bill]));
-    const input = screen.getByRole("textbox", { name: "Set meal cost" });
+    const input = screen.getByRole("textbox", {
+      name: "Set meal cost for Alice",
+    });
 
     fireEvent.change(input, { target: { value: "7." } });
     act(() => {
@@ -437,7 +481,9 @@ describe("CooksBox", () => {
       });
     });
     renderBox(makeEditStore([bill]));
-    const input = screen.getByRole("textbox", { name: "Set meal cost" });
+    const input = screen.getByRole("textbox", {
+      name: "Set meal cost for Alice",
+    });
 
     fireEvent.change(input, { target: { value: "7." } });
     fireEvent.blur(input);
@@ -449,7 +495,9 @@ describe("CooksBox", () => {
   it("drops the typing when the bill refuses it", () => {
     const bill = makeBill({ amount: "5", setAmount: vi.fn(() => "5") });
     renderBox(makeEditStore([bill]));
-    const input = screen.getByRole("textbox", { name: "Set meal cost" });
+    const input = screen.getByRole("textbox", {
+      name: "Set meal cost for Alice",
+    });
 
     fireEvent.change(input, { target: { value: "5.2" } });
     expect(input).toHaveValue("5");
@@ -457,7 +505,9 @@ describe("CooksBox", () => {
 
   it("marks a pending cost", () => {
     renderBox(makeEditStore([makeBill({ costPending: true })]));
-    const pending = screen.getByRole("textbox", { name: "Set meal cost" });
+    const pending = screen.getByRole("textbox", {
+      name: "Set meal cost for Alice",
+    });
     expect(pending).toHaveClass("cost-pending");
     expect(pending).toHaveAttribute("placeholder", "pending");
   });
@@ -608,6 +658,19 @@ describe("CooksBox", () => {
       expect(
         screen.getByRole("alertdialog", { name: "Remove Carol as a cook?" }),
       ).toBeInTheDocument();
+    });
+
+    it("No and Escape on the remove-cook confirm return focus to the cook menu", () => {
+      const bill = carolsBill();
+      renderBox(storeWith([bill]));
+
+      fireEvent.change(carolsMenu(), { target: { value: "42" } });
+      fireEvent.click(screen.getByRole("button", { name: "No" }));
+      expect(carolsMenu()).toHaveFocus();
+
+      fireEvent.change(carolsMenu(), { target: { value: "42" } });
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(carolsMenu()).toHaveFocus();
     });
 
     // "Can cook" turned off after cooking hides a cook from the other
@@ -959,8 +1022,8 @@ describe("CooksBox", () => {
       renderBox(
         loadedStore([{ resident_id: 42, amount: "12", no_cost: false }]),
       );
-      const [alicesCost] = screen.getAllByRole("textbox", {
-        name: "Set meal cost",
+      const alicesCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Alice R.",
       });
       const [alicesNoCost] = screen.getAllByRole("checkbox");
       fireEvent.click(alicesNoCost);
@@ -1148,7 +1211,7 @@ describe("CooksBox", () => {
         menu: screen.getAllByRole("combobox", { name: "Select meal cook" })[
           index
         ],
-        cost: screen.getAllByRole("textbox", { name: "Set meal cost" })[index],
+        cost: screen.getAllByRole("textbox", { name: /^Set meal cost/ })[index],
         noCost: screen.getAllByRole("checkbox")[index],
       };
     }
@@ -1345,9 +1408,9 @@ describe("CooksBox", () => {
         screen.getAllByRole("combobox", { name: "Select meal cook" })[0],
         { target: { value: "11" } },
       );
-      const cost = screen.getAllByRole("textbox", {
-        name: "Set meal cost",
-      })[0];
+      const cost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
       fireEvent.change(cost, { target: { value: "5" } });
 
       fireEvent.keyDown(cost, { key: "Enter" });
@@ -1371,9 +1434,9 @@ describe("CooksBox", () => {
       })[0];
       fireEvent.change(menu, { target: { value: "11" } });
       await act(() => vi.advanceTimersByTimeAsync(1900));
-      const cost = screen.getAllByRole("textbox", {
-        name: "Set meal cost",
-      })[0];
+      const cost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
       fireEvent.focus(cost);
       await act(() => vi.advanceTimersByTimeAsync(200));
 
@@ -1391,7 +1454,7 @@ describe("CooksBox", () => {
         { target: { value: "11" } },
       );
       fireEvent.keyDown(
-        screen.getAllByRole("textbox", { name: "Set meal cost" })[0],
+        screen.getByRole("textbox", { name: "Set meal cost for Bob" }),
         { key: "5" },
       );
 

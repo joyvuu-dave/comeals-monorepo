@@ -27,7 +27,7 @@
   ],
   "lang": "en",
   "name": "Comeals",
-  "orientation": "landscape",
+  "orientation": "any",
   "prefer_related_applications": false,
   "related_applications": [],
   "scope": "/",

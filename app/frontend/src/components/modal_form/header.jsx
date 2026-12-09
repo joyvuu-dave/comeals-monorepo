@@ -5,10 +5,10 @@ import Icon from "../icon";
 // X is a real button so Enter and Space work without a hand-written
 // key handler. Delete is NOT here — it lives in ModalFormFooter, in
 // the corner opposite Update, away from the X.
-function ModalFormHeader({ title, onClose }) {
+function ModalFormHeader({ title, titleId, onClose }) {
   return (
     <div className="flex modal-form-header">
-      <h2>{title}</h2>
+      <h2 id={titleId}>{title}</h2>
       <button
         type="button"
         className="close-button icon-button"

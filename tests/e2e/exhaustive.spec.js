@@ -170,7 +170,9 @@ test.describe("Exhaustive Coverage", () => {
       await page.goto("/meals/42/edit/");
       await page.waitForLoadState("networkidle");
 
-      const costInput = page.locator('[aria-label="Set meal cost"]').first();
+      const costInput = page.getByRole("textbox", {
+        name: "Set meal cost for Jane Smith",
+      });
       await expect(costInput).toBeVisible({ timeout: 10000 });
       await expect(costInput).toHaveValue("25.50");
 

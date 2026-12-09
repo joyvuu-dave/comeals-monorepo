@@ -61,10 +61,10 @@ describe("RotationsShow", () => {
       (li) => li.textContent,
     );
     expect(items).toEqual([
-      "A - Amy Chu",
-      "A - Zed Park",
-      "B - Alice Jones",
-      "C - Bob Lee",
+      "A - Amy Chu, not signed up",
+      "A - Zed Park, signed up",
+      "B - Alice Jones, not signed up",
+      "C - Bob Lee, not signed up",
     ]);
 
     // Zed signed up: struck through and muted, not bold. The s element
@@ -73,7 +73,13 @@ describe("RotationsShow", () => {
     expect(container.querySelector("li.text-muted s")).toHaveTextContent(
       "A - Zed Park",
     );
-    expect(screen.getByText("B - Alice Jones")).toHaveClass("text-bold");
+    expect(
+      container.querySelector("li.text-muted .visually-hidden"),
+    ).toHaveTextContent(", signed up");
+    expect(screen.getByText(/^B - Alice Jones/)).toHaveClass("text-bold");
+    expect(
+      screen.getByText(/^B - Alice Jones/).querySelector(".visually-hidden"),
+    ).toHaveTextContent(", not signed up");
   });
 
   it("says so when the rotation fails to load", async () => {
@@ -152,25 +158,36 @@ describe("RotationsShow", () => {
       expect(
         screen.queryByText("Failed to load rotation."),
       ).not.toBeInTheDocument();
-      expect(listed(container)).toEqual(["B - Bob Lee"]);
+      expect(listed(container)).toEqual(["B - Bob Lee, signed up"]);
       expect(container.firstChild).toHaveAttribute("data-populated", "true");
     }
 
     it("shows the new id loading, not the old rotation, after the old id answered", async () => {
       const pending = deferredGets();
-      const { container, rerender } = render(<RotationsShow id="10" />);
+      const { container, rerender } = render(
+        <RotationsShow id="10" monthTitle="January 2026" />,
+      );
       await act(async () => {
         pending["/api/v1/rotations/10"].resolve(ROTATION_10);
       });
-      expect(listed(container)).toEqual(["A - Amy Chu"]);
+      expect(listed(container)).toEqual(["A - Amy Chu, not signed up"]);
+      expect(document.title).toBe(
+        "Rotation 3 - January 2026 - Calendar - Comeals",
+      );
 
-      rerender(<RotationsShow id="11" />);
+      rerender(<RotationsShow id="11" monthTitle="February 2026" />);
       expectLoadingOnly(container);
 
       await act(async () => {
         pending["/api/v1/rotations/11"].resolve(ROTATION_11);
       });
       expectRotation11(container);
+      expect(document.title).toBe(
+        "Rotation 4 - February 2026 - Calendar - Comeals",
+      );
+
+      rerender(<RotationsShow id="11" />);
+      expect(document.title).toBe("Rotation 4 - Calendar - Comeals");
     });
 
     it("shows the new id's rotation without the old id's failure", async () => {

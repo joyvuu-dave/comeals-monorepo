@@ -55,7 +55,9 @@ test.describe("Bill entry (real backend)", () => {
     const cookSelect = page.locator('[aria-label="Select meal cook"]').first();
     await cookSelect.selectOption(String(auth.resident_id));
 
-    const costInput = page.locator('[aria-label="Set meal cost"]').first();
+    const costInput = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     const saved = billSaved(page, mealId, "65.00");
     await costInput.fill("65.00");
     await saved;
@@ -63,7 +65,9 @@ test.describe("Bill entry (real backend)", () => {
     // Reload and verify bill persisted
     await reloadMeal(page, mealId);
 
-    const costInputAfter = page.locator('[aria-label="Set meal cost"]').first();
+    const costInputAfter = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     await expect(costInputAfter).toHaveValue("65.00", { timeout: 10000 });
 
     // Restore: clear the bill by setting amount to 0
@@ -91,7 +95,9 @@ test.describe("Bill entry (real backend)", () => {
 
     // Type "1", then pause: the row's 2-second wait ends, it saves, and
     // the server answers.
-    const costInput = page.locator('[aria-label="Set meal cost"]').first();
+    const costInput = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     const firstSave = billSaved(page, mealId, "1");
     await costInput.press("1");
     await firstSave;
@@ -127,7 +133,9 @@ test.describe("Bill entry (real backend)", () => {
     await gotoMeal(page, mealId);
 
     // Tomorrow's meal has Jane's $50.00 bill from the seed.
-    const costInput = page.locator('[aria-label="Set meal cost"]').first();
+    const costInput = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     await expect(costInput).toHaveValue("50.00", { timeout: 10000 });
 
     const switchLabel = page.locator('label[for^="no_cost_switch-"]').first();
@@ -189,7 +197,9 @@ test.describe("Bill entry (real backend)", () => {
     await gotoMeal(page, mealId);
 
     // Change Jane's bill from $50.00 to $55.00
-    const costInput = page.locator('[aria-label="Set meal cost"]').first();
+    const costInput = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     await expect(costInput).toHaveValue("50.00", { timeout: 10000 });
     const saved = billSaved(page, mealId, "55.00");
     await costInput.fill("55.00");
@@ -198,7 +208,9 @@ test.describe("Bill entry (real backend)", () => {
     // Reload and verify
     await reloadMeal(page, mealId);
 
-    const costInputAfter = page.locator('[aria-label="Set meal cost"]').first();
+    const costInputAfter = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     await expect(costInputAfter).toHaveValue("55.00", { timeout: 10000 });
 
     // Restore: put it back to $50.00
@@ -230,7 +242,9 @@ test.describe("Bill entry (real backend)", () => {
       await cookSelect.selectOption(String(auth.resident_id));
       await assigned;
     }
-    const costInput = page.locator('[aria-label="Set meal cost"]').first();
+    const costInput = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     await expect(costInput).toHaveValue("");
 
     // Closing asks and names the cook; No keeps the meal open.
@@ -272,7 +286,9 @@ test.describe("Bill entry (real backend)", () => {
     await saved;
 
     await reloadMeal(page, mealId);
-    const costAfter = page.locator('[aria-label="Set meal cost"]').first();
+    const costAfter = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     await expect(costAfter).toBeEnabled({ timeout: 10000 });
     await expect(costAfter).toHaveValue("12.00");
 
@@ -378,12 +394,12 @@ test.describe("Bill entry (real backend)", () => {
 
     try {
       await gotoMeal(page, mealId);
-      const janeCost = cookRow(page, jane).locator(
-        '[aria-label="Set meal cost"]',
-      );
-      const dianaCost = cookRow(page, diana).locator(
-        '[aria-label="Set meal cost"]',
-      );
+      const janeCost = page.getByRole("textbox", {
+        name: "Set meal cost for Jane Smith",
+      });
+      const dianaCost = page.getByRole("textbox", {
+        name: "Set meal cost for Diana Prince",
+      });
 
       // Her bill shows in her own row, with her name and her cost.
       await expect(
@@ -455,7 +471,9 @@ test.describe("Bill entry (real backend)", () => {
 
   // The cost box in a cook's row.
   function costOf(page, residentId) {
-    return cookRow(page, residentId).locator('[aria-label="Set meal cost"]');
+    return cookRow(page, residentId).locator(
+      'input[aria-label^="Set meal cost for "]',
+    );
   }
 
   // Two pages are open on tomorrow's meal (#135). A save on one page shows

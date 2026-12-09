@@ -88,6 +88,8 @@ const BillEdit = observer(({ bill }) => {
   // The cost as typed so far, while the person is in the cost field.
   const [typing, setTyping] = useState(null);
   const confirmKeyRef = useRef(0);
+  const cookSelectRef = useRef(null);
+  const noCostRef = useRef(null);
 
   // Bills freeze at reconciliation, not at close — the server has
   // always allowed bill edits on a closed meal. Costs are often not
@@ -141,6 +143,7 @@ const BillEdit = observer(({ bill }) => {
     <div className="confirm-bar-anchor">
       <div className="input-group">
         <select
+          ref={cookSelectRef}
           value={bill.resident_id}
           onChange={(e) => {
             // The menu's value comes from the row, so a pick that is not
@@ -237,12 +240,17 @@ const BillEdit = observer(({ bill }) => {
             readOnly={locked}
             aria-busy={bill.slowToSave || undefined}
             placeholder={bill.costPending ? "pending" : undefined}
-            aria-label="Set meal cost"
+            aria-label={
+              bill.resident
+                ? `Set meal cost for ${bill.resident.plainName}`
+                : "Set meal cost"
+            }
           />
         </div>
         <span className="switch">
           No cost
           <input
+            ref={noCostRef}
             id={`no_cost_switch-${bill.id}`}
             type="checkbox"
             className="switch"
@@ -295,6 +303,7 @@ const BillEdit = observer(({ bill }) => {
             bill.toggleNoCost();
           }}
           onDismiss={() => setConfirmingNoCost(false)}
+          returnFocusTo={noCostRef}
         />
       )}
       {askingToRemoveCook && (
@@ -318,6 +327,7 @@ const BillEdit = observer(({ bill }) => {
             bill.setResident(pickToConfirm);
           }}
           onDismiss={() => setPickToConfirm(null)}
+          returnFocusTo={cookSelectRef}
         />
       )}
     </div>

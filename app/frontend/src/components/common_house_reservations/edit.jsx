@@ -22,7 +22,7 @@ import useDeleteFlow from "../modal_form/use_delete_flow";
 // the shared `store.hosts` cache — see guest_room_reservations/edit.jsx
 // for the full pattern.
 const CommonHouseReservationsEdit = observer(
-  ({ eventId, handleCloseModal, setDirty, setErrorShown }) => {
+  ({ eventId, handleCloseModal, setDirty, setErrorShown, titleId }) => {
     const store = useStore();
 
     const [loaded, setLoaded] = useState(false);
@@ -160,6 +160,7 @@ const CommonHouseReservationsEdit = observer(
       <div>
         <ModalFormHeader
           title="Edit Common House Reservation"
+          titleId={titleId}
           onClose={handleCloseModal}
         />
         <FormMessages

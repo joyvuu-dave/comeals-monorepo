@@ -1,4 +1,4 @@
-const { defineConfig } = require("@playwright/test");
+const { defineConfig, devices } = require("@playwright/test");
 // 3037 (vite preview) and 3038 (admin Rails) in the main checkout; an
 // agent worktree gets its own pair through .env (#65).
 const { E2E_PORT, ADMIN_E2E_PORT } = require("./tests/helpers/ports");
@@ -83,7 +83,16 @@ module.exports = defineConfig({
     {
       name: "chromium",
       testDir: "./tests/e2e",
-      use: { browserName: "chromium" },
+      // Playwright's default headless Chromium sends "HeadlessChrome",
+      // which does not match react-modal's /\bChrome\b/ check in
+      // scopeTab.js, so react-modal took its desktop-Safari Tab path
+      // instead of real Chrome's native Tab path. Use Playwright's own
+      // Desktop Chrome user agent so Chromium tests match real Chrome
+      // (the webkit project covers Safari).
+      use: {
+        browserName: "chromium",
+        userAgent: devices["Desktop Chrome"].userAgent,
+      },
     },
     // The same suite again under WebKit — Safari's engine. Residents
     // mostly open this app on phones, and on iPhones every browser is

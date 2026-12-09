@@ -31,6 +31,24 @@ test.describe("Every page of the app, from the real server", () => {
       });
     }
   }
+
+  // The integration project sets Desktop Chrome's user agent so
+  // react-modal takes Chrome's Tab path instead of its desktop Safari
+  // path (playwright.integration.config.js).
+  test("uses a real Chrome user agent in the integration project", async ({
+    page,
+  }, testInfo) => {
+    const response = await page.goto("/");
+    expect(response.status()).toBe(200);
+    const ua = await page.evaluate(() => window.navigator.userAgent);
+    if (testInfo.project.name === "integration") {
+      expect(ua).toMatch(/\bChrome\//);
+      expect(ua).not.toContain("HeadlessChrome");
+    } else {
+      expect(ua).toContain("AppleWebKit");
+      expect(ua).not.toMatch(/\bChrome\//);
+    }
+  });
 });
 
 // Addresses that are not pages get the server's plain 404 page, which

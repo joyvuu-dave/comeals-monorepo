@@ -20,7 +20,13 @@ import useDeleteFlow from "../modal_form/use_delete_flow";
 // the inputs when it returns. There's no hosts dependency here (events
 // don't belong to a resident) so `data-populated` simply tracks the event
 // payload's arrival.
-function EventsEdit({ eventId, handleCloseModal, setDirty, setErrorShown }) {
+function EventsEdit({
+  eventId,
+  handleCloseModal,
+  setDirty,
+  setErrorShown,
+  titleId,
+}) {
   const store = useStore();
 
   const [loaded, setLoaded] = useState(false);
@@ -157,7 +163,11 @@ function EventsEdit({ eventId, handleCloseModal, setDirty, setErrorShown }) {
 
   return (
     <div>
-      <ModalFormHeader title="Edit Event" onClose={handleCloseModal} />
+      <ModalFormHeader
+        title="Edit Event"
+        titleId={titleId}
+        onClose={handleCloseModal}
+      />
       <FormMessages
         messages={formMessages.messages}
         close={formMessages.close}

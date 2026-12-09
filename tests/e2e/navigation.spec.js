@@ -1,6 +1,12 @@
 const { test, expect } = require("../helpers/test");
-const { setupAuthenticatedPage } = require("../helpers/setup");
+const {
+  setupAuthenticatedPage,
+  stubPusher,
+  disableIdleTimer,
+  mockApi,
+} = require("../helpers/setup");
 const mealFixture = require("../fixtures/meal.json");
+const routesConfig = require("../../app/frontend/src/routes.json");
 
 test.describe("Navigation", () => {
   test.beforeEach(async ({ page, context }) => {
@@ -134,7 +140,9 @@ test.describe("Navigation", () => {
     });
 
     await page.goto("/meals/42/edit/");
-    await expect(page.getByLabel("Set meal cost").first()).toHaveValue("25.50");
+    await expect(
+      page.getByRole("textbox", { name: "Set meal cost for Jane Smith" }),
+    ).toHaveValue("25.50");
 
     await page.locator("svg.icon-chevron-right").first().click();
     await expect(page).toHaveURL(/\/meals\/43\/edit/);
@@ -252,5 +260,235 @@ test.describe("Navigation", () => {
     await expect(
       page.getByRole("cell", { name: "Jane added", exact: true }),
     ).toBeVisible({ timeout: 5000 });
+  });
+});
+
+test.describe("Page titles", () => {
+  test("sets a title for every example address in routes.json and for page not found", async ({
+    page,
+    context,
+  }) => {
+    const expectedByExample = {
+      "/": { signedIn: false, title: "Sign in - Comeals" },
+      "/reset-password": {
+        signedIn: false,
+        url: "/reset-password#token=test-token",
+        title: "Reset password - Comeals",
+      },
+      "/confirm-email": {
+        signedIn: false,
+        url: "/confirm-email#token=test-token",
+        holdEmailConfirm: true,
+        title: "Confirm email - Comeals",
+      },
+      "/calendar/all/2026-11-01": {
+        signedIn: true,
+        title: "November 2026 - Calendar - Comeals",
+      },
+      "/calendar/all/2026-11-01/events/new": {
+        signedIn: true,
+        title: "New Event - November 2026 - Calendar - Comeals",
+      },
+      "/calendar/all/2026-11-01/rotations/show/1": {
+        signedIn: true,
+        title: "Rotation 1 - November 2026 - Calendar - Comeals",
+      },
+      "/meals/1/edit": {
+        signedIn: true,
+        title: "Dinner Thu, Jan 15th - Comeals",
+      },
+      "/meals/1/edit/history": {
+        signedIn: true,
+        title: "Meal History - Dinner Thu, Jan 15th - Comeals",
+      },
+    };
+
+    const allExamples = Object.values(routesConfig.pages).flatMap(
+      (entry) => entry.examples,
+    );
+    expect(Object.keys(expectedByExample).sort()).toEqual(allExamples.sort());
+
+    await stubPusher(page);
+    await disableIdleTimer(page);
+    await mockApi(page);
+
+    for (const [example, spec] of Object.entries(expectedByExample)) {
+      if (spec.signedIn) continue;
+      if (spec.holdEmailConfirm) {
+        await page.route("**/api/v1/profile/email-confirm", () => {});
+      }
+      await page.goto(spec.url || example);
+      await expect(page).toHaveTitle(spec.title);
+    }
+
+    await page.goto("/no-such-page/");
+    await expect(page).toHaveTitle("Page not found - Comeals");
+
+    await setupAuthenticatedPage(page, context, {
+      mealData: { ...mealFixture, id: 1 },
+    });
+    for (const [example, spec] of Object.entries(expectedByExample)) {
+      if (!spec.signedIn) continue;
+      await page.goto(spec.url || example);
+      await expect(page).toHaveTitle(spec.title);
+    }
+  });
+
+  test("updates the title across all eight calendar dialogs, meal navigation, history, and Back", async ({
+    page,
+    context,
+  }) => {
+    await setupAuthenticatedPage(page, context);
+    await page.route("**/api/v1/meals/43/cooks", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...mealFixture,
+          id: 43,
+          date: "2026-01-17",
+          prev_id: 42,
+          next_id: 44,
+        }),
+      }),
+    );
+    await page.route("**/api/v1/meals/41/cooks", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...mealFixture,
+          id: 41,
+          date: "2026-01-13",
+          prev_id: 40,
+          next_id: 42,
+        }),
+      }),
+    );
+
+    await page.goto("/calendar/all/2026-01-15/");
+    await expect(page).toHaveTitle("January 2026 - Calendar - Comeals");
+
+    // Moving to the next and earlier months updates the title, and a form
+    // opened in another month carries that month.
+    await page.getByRole("button", { name: "Goto Next Month" }).click();
+    await expect(page).toHaveTitle("February 2026 - Calendar - Comeals");
+    await page.getByRole("button", { name: "Event", exact: true }).click();
+    await expect(page).toHaveTitle(
+      "New Event - February 2026 - Calendar - Comeals",
+    );
+    await page.goBack();
+    await expect(page).toHaveTitle("February 2026 - Calendar - Comeals");
+    await page.getByRole("button", { name: "Goto Last Month" }).click();
+    await expect(page).toHaveTitle("January 2026 - Calendar - Comeals");
+
+    // All eight calendar dialogs, including rotation while loading and
+    // once loaded.
+    const calendarDialogs = [
+      ["events/new", "New Event - January 2026 - Calendar - Comeals"],
+      ["events/edit/70", "Edit Event - January 2026 - Calendar - Comeals"],
+      [
+        "common-house-reservations/new",
+        "New Common House Reservation - January 2026 - Calendar - Comeals",
+      ],
+      [
+        "common-house-reservations/edit/50",
+        "Edit Common House Reservation - January 2026 - Calendar - Comeals",
+      ],
+      [
+        "guest-room-reservations/new",
+        "New Guest Room Reservation - January 2026 - Calendar - Comeals",
+      ],
+      [
+        "guest-room-reservations/edit/60",
+        "Edit Guest Room Reservation - January 2026 - Calendar - Comeals",
+      ],
+      ["profile/edit", "Your Profile - January 2026 - Calendar - Comeals"],
+    ];
+    for (const [subpath, expectedTitle] of calendarDialogs) {
+      await page.goto(`/calendar/all/2026-01-15/${subpath}/`);
+      await expect(page).toHaveTitle(expectedTitle);
+    }
+
+    // Hold rotation response briefly to check the loading title, then release.
+    let releaseRotation;
+    const rotationHeld = new Promise((resolve) => {
+      releaseRotation = resolve;
+    });
+    await page.route("**/api/v1/rotations/10", async (route) => {
+      await rotationHeld;
+      await route.fallback();
+    });
+    await page.goto("/calendar/all/2026-02-15/rotations/show/10/");
+    await expect(page).toHaveTitle(
+      "Rotation - February 2026 - Calendar - Comeals",
+    );
+    releaseRotation();
+    await expect(page).toHaveTitle(
+      "Rotation 1 - February 2026 - Calendar - Comeals",
+    );
+
+    // Open a form by clicking, then press Back to return to Calendar.
+    await page.goto("/calendar/all/2026-01-15/");
+    await expect(page).toHaveTitle("January 2026 - Calendar - Comeals");
+    await page.getByRole("button", { name: "Event", exact: true }).click();
+    await expect(page).toHaveTitle(
+      "New Event - January 2026 - Calendar - Comeals",
+    );
+    await page.goBack();
+    await expect(page).toHaveTitle("January 2026 - Calendar - Comeals");
+
+    // Move to a meal, open and close Meal History, step to next and
+    // earlier meals, and press Back.
+    await page.locator("text=3 attending").click();
+    await expect(page).toHaveTitle("Dinner Thu, Jan 15th - Comeals");
+
+    await page.getByRole("button", { name: "history" }).click();
+    await expect(page).toHaveTitle(
+      "Meal History - Dinner Thu, Jan 15th - Comeals",
+    );
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveTitle("Dinner Thu, Jan 15th - Comeals");
+
+    await page.getByRole("button", { name: "Next meal" }).click();
+    await expect(page).toHaveTitle("Dinner Sat, Jan 17th - Comeals");
+
+    await page.getByRole("button", { name: "Previous meal" }).click();
+    await expect(page).toHaveTitle("Dinner Thu, Jan 15th - Comeals");
+
+    await page.getByRole("button", { name: "Previous meal" }).click();
+    await expect(page).toHaveTitle("Dinner Tue, Jan 13th - Comeals");
+
+    await page.goBack();
+    await expect(page).toHaveTitle("Dinner Thu, Jan 15th - Comeals");
+  });
+
+  test("calendar title shows the route month in far-west and far-east browser time zones", async ({
+    browser,
+  }, testInfo) => {
+    for (const timezoneId of ["Pacific/Pago_Pago", "Pacific/Kiritimati"]) {
+      const ctx = await browser.newContext({
+        timezoneId,
+        ...(testInfo.project.use.userAgent
+          ? { userAgent: testInfo.project.use.userAgent }
+          : {}),
+      });
+      const tzPage = await ctx.newPage();
+      try {
+        await setupAuthenticatedPage(tzPage, ctx);
+        await tzPage.goto("/calendar/all/2026-01-31/");
+        await expect(tzPage).toHaveTitle("January 2026 - Calendar - Comeals");
+        await expect(tzPage.getByRole("heading", { level: 1 })).toHaveText(
+          "January 2026",
+        );
+        await tzPage.goto("/calendar/all/2026-02-01/");
+        await expect(tzPage).toHaveTitle("February 2026 - Calendar - Comeals");
+        await expect(tzPage.getByRole("heading", { level: 1 })).toHaveText(
+          "February 2026",
+        );
+      } finally {
+        await ctx.close();
+      }
+    }
   });
 });

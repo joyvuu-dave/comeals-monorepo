@@ -18,6 +18,8 @@ const styles = {
 
 const Extras = observer(() => {
   const store = useStore();
+  const frozen = store.meal ? store.meal.frozen : false;
+  const locked = store.meal ? store.meal.extrasLocked : false;
   return (
     <div style={styles.main}>
       {/* h3, not h5: the previous heading is the box's h2, and heading
@@ -34,14 +36,15 @@ const Extras = observer(() => {
                 type="checkbox"
                 value={val}
                 checked={store.meal ? store.meal.extras === val : false}
-                onChange={(e) =>
-                  store.meal && store.meal.setExtras(e.target.value)
-                }
-                disabled={
-                  store.meal
-                    ? store.meal.frozen || store.meal.extrasLocked
-                    : false
-                }
+                onChange={(e) => {
+                  if (locked) return;
+                  store.meal && store.meal.setExtras(e.target.value);
+                }}
+                // Keep the box focusable while a save or sign-up waits
+                // (extrasLocked) so keyboard focus stays on it instead
+                // of dropping to body. Only frozen meals use disabled.
+                disabled={frozen}
+                aria-disabled={locked || undefined}
                 aria-label={`Set Extras to ${val}`}
               />
               <div className="state p-success">

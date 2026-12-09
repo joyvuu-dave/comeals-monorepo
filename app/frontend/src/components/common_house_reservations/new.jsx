@@ -20,7 +20,7 @@ import { sixMonthsAfter } from "../modal_form/last_day";
 // or freshly-fetched list is available — and stays in sync in real time
 // via the Pusher `community-<id>-residents` subscription.
 const CommonHouseReservationsNew = observer(
-  ({ handleCloseModal, setDirty, setErrorShown }) => {
+  ({ handleCloseModal, setDirty, setErrorShown, titleId }) => {
     const store = useStore();
     const params = useParams();
 
@@ -90,6 +90,7 @@ const CommonHouseReservationsNew = observer(
       <div>
         <ModalFormHeader
           title="New Common House Reservation"
+          titleId={titleId}
           onClose={handleCloseModal}
         />
         <FormMessages

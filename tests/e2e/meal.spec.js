@@ -85,7 +85,11 @@ test.describe("Meal Editing", () => {
     // --- Guest icons ---
     // Jane has 1 non-vegetarian guest: should show a cow icon
     const janeRow = janeCell.locator("xpath=ancestor::tr");
-    await expect(janeRow.locator('.badge img[alt="cow-icon"]')).toBeVisible();
+    await expect(
+      janeRow
+        .locator(".badge")
+        .getByRole("img", { name: "guest who eats meat" }),
+    ).toBeVisible();
     // Bob has no guests: no icons in his row
     const bobRow = bobCell.locator("xpath=ancestor::tr");
     await expect(bobRow.locator(".badge img")).toHaveCount(0);
@@ -96,8 +100,138 @@ test.describe("Meal Editing", () => {
       .locator('[aria-label="Select meal cook"]')
       .first();
     await expect(firstCookSelect).toHaveValue("1");
-    const firstCostInput = page.locator('[aria-label="Set meal cost"]').first();
+    const firstCostInput = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     await expect(firstCostInput).toHaveValue("25.50");
+  });
+
+  test("guest badge cells have accessible names that read as phrases", async ({
+    page,
+    context,
+  }) => {
+    await setupAuthenticatedPage(page, context, {
+      mealData: {
+        ...mealFixture,
+        guests: [
+          {
+            id: 101,
+            meal_id: 42,
+            resident_id: 1,
+            vegetarian: true,
+            created_at: "2026-01-14T18:35:00.000-08:00",
+          },
+          {
+            id: 102,
+            meal_id: 42,
+            resident_id: 1,
+            vegetarian: false,
+            created_at: "2026-01-14T18:36:00.000-08:00",
+          },
+          {
+            id: 106,
+            meal_id: 42,
+            resident_id: 1,
+            vegetarian: false,
+            created_at: "2026-01-14T18:36:30.000-08:00",
+          },
+          {
+            id: 103,
+            meal_id: 42,
+            resident_id: 2,
+            vegetarian: true,
+            created_at: "2026-01-14T18:37:00.000-08:00",
+          },
+          {
+            id: 104,
+            meal_id: 42,
+            resident_id: 2,
+            vegetarian: true,
+            created_at: "2026-01-14T18:38:00.000-08:00",
+          },
+          {
+            id: 105,
+            meal_id: 42,
+            resident_id: 3,
+            vegetarian: false,
+            created_at: "2026-01-14T18:39:00.000-08:00",
+          },
+        ],
+      },
+    });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/meals/42/edit/");
+    await page.waitForLoadState("networkidle");
+
+    const measureBadges = async () =>
+      page.evaluate(() => {
+        const read = (name) => {
+          const row = [...window.document.querySelectorAll("tbody tr")].find(
+            (r) => r.textContent.includes(name),
+          );
+          const td = row.children[1];
+          const badges = [...td.querySelectorAll(".badge")].map((b) => {
+            const rect = b.getBoundingClientRect();
+            return {
+              left: Number(rect.left.toFixed(2)),
+              right: Number(rect.right.toFixed(2)),
+              top: Number(rect.top.toFixed(2)),
+              width: Number(rect.width.toFixed(2)),
+              height: Number(rect.height.toFixed(2)),
+              marginRight: parseFloat(window.getComputedStyle(b).marginRight),
+            };
+          });
+          return {
+            tdWidth: Number(td.getBoundingClientRect().width.toFixed(2)),
+            badges,
+            gapPx:
+              badges.length === 2
+                ? Number((badges[1].left - badges[0].right).toFixed(2))
+                : null,
+            sameLine:
+              badges.length === 2
+                ? Math.abs(badges[1].top - badges[0].top) < 2
+                : null,
+          };
+        };
+        return { twoBadges: read("Jane Smith"), oneBadge: read("Bob Johnson") };
+      });
+
+    const desktopLayout = await measureBadges();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const phoneLayout = await measureBadges();
+    await page.setViewportSize({ width: 1280, height: 720 });
+
+    // No extra whitespace sits between the two badge spans: on desktop
+    // the gap stays equal to mar-r-sm (16px), and at 390px the second
+    // badge still wraps onto its own line.
+    expect(desktopLayout.twoBadges.sameLine).toBe(true);
+    expect(desktopLayout.twoBadges.gapPx).toBeCloseTo(
+      desktopLayout.twoBadges.badges[0].marginRight,
+      1,
+    );
+    expect(phoneLayout.twoBadges.sameLine).toBe(false);
+
+    const janeRow = page.locator("tr", { hasText: "Jane Smith" });
+    await expect(
+      janeRow.getByRole("cell", {
+        name: "1 vegetarian guest 2 guests who eat meat",
+        exact: true,
+      }),
+    ).toBeVisible({ timeout: 10000 });
+
+    const bobRow = page.locator("tr", { hasText: "Bob Johnson" });
+    await expect(
+      bobRow.getByRole("cell", { name: "2 vegetarian guests", exact: true }),
+    ).toBeVisible();
+
+    const aliceRow = page.locator("tr", { hasText: "Alice Williams" });
+    await expect(
+      aliceRow.getByRole("cell", {
+        name: "1 guest who eats meat",
+        exact: true,
+      }),
+    ).toBeVisible();
   });
 
   test("toggle resident attendance updates background and counts", async ({
@@ -380,10 +514,10 @@ test.describe("Meal Editing", () => {
 
     // Before: Jane has 1 omnivore guest; Total is 3
     const janeRow = janeCell.locator("xpath=ancestor::tr");
-    const janeCowBadge = janeRow.locator(".badge", {
-      has: page.locator('img[alt="cow-icon"]'),
+    const janeOneMeatBadge = janeRow.locator(".badge", {
+      has: page.getByRole("img", { name: "guest who eats meat" }),
     });
-    await expect(janeCowBadge).toHaveText("1");
+    await expect(janeOneMeatBadge).toHaveText("1");
     await expect(circleNumber(page, "Total")).toHaveText("3");
 
     // Click add guest button to open dropdown
@@ -394,11 +528,17 @@ test.describe("Meal Editing", () => {
     // Dropdown should show cow and carrot options
     const dropdownMenu = janeRow.locator(".dropdown-menu");
     await expect(dropdownMenu).toBeVisible({ timeout: 3000 });
-    await expect(dropdownMenu.locator("img[alt='cow-icon']")).toBeVisible();
-    await expect(dropdownMenu.locator("img[alt='carrot-icon']")).toBeVisible();
+    const meatGuestButton = dropdownMenu.getByRole("button", {
+      name: "Add a guest of A - Jane Smith who eats meat",
+    });
+    const vegGuestButton = dropdownMenu.getByRole("button", {
+      name: "Add a vegetarian guest of A - Jane Smith",
+    });
+    await expect(meatGuestButton).toBeVisible();
+    await expect(vegGuestButton).toBeVisible();
 
-    // Click cow icon to add non-veg guest
-    await dropdownMenu.locator("img[alt='cow-icon']").click();
+    // Click meat guest button to add non-veg guest
+    await meatGuestButton.click();
 
     // API: a POST for Jane's guests with vegetarian: false
     await expect.poll(() => guestPostData, { timeout: 3000 }).toBeTruthy();
@@ -411,8 +551,11 @@ test.describe("Meal Editing", () => {
     expect(guestPostData.vegetarian).toBe(false);
 
     // The screen shows the new guest without a reload: Jane's badge
-    // says 2, Total is 4, and Veg is still 0.
-    await expect(janeCowBadge).toHaveText("2");
+    // says 2 (plural alt text), Total is 4, and Veg is still 0.
+    const janeTwoMeatBadge = janeRow.locator(".badge", {
+      has: page.getByRole("img", { name: "guests who eat meat" }),
+    });
+    await expect(janeTwoMeatBadge).toHaveText("2");
     await expect(circleNumber(page, "Total")).toHaveText("4");
     await expect(circleNumber(page, "Veg")).toHaveText("0");
   });
@@ -429,9 +572,13 @@ test.describe("Meal Editing", () => {
     });
     await expect(janeCell).toBeVisible({ timeout: 10000 });
 
-    // Jane has 1 guest (cow badge icon)
+    // Jane has 1 guest (meat guest badge)
     const janeRow = janeCell.locator("xpath=ancestor::tr");
-    await expect(janeRow.locator('.badge img[alt="cow-icon"]')).toHaveCount(1);
+    await expect(
+      janeRow
+        .locator(".badge")
+        .getByRole("img", { name: "guest who eats meat" }),
+    ).toHaveCount(1);
 
     // Remove button should exist with correct aria-label
     const removeButton = janeRow.locator(
@@ -476,7 +623,9 @@ test.describe("Meal Editing", () => {
     // First cook select is pre-populated with Jane (value="1") and cost=25.50
     const cookSelects = page.locator('[aria-label="Select meal cook"]');
     await expect(cookSelects.first()).toHaveValue("1", { timeout: 10000 });
-    const costInput = page.locator('[aria-label="Set meal cost"]').first();
+    const costInput = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     await expect(costInput).toHaveValue("25.50");
 
     // Change Jane's cost to 35.00. The save is one change, from the bill
@@ -565,12 +714,17 @@ test.describe("Meal Editing", () => {
     const cookSelects = page.getByRole("combobox", {
       name: "Select meal cook",
     });
-    const costInputs = page.getByRole("textbox", { name: "Set meal cost" });
+    const janeCost = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
+    const carolCost = page.getByRole("textbox", {
+      name: "Set meal cost for Carol Davis",
+    });
     await expect(cookSelects.nth(1)).toHaveValue("4", { timeout: 10000 });
     await expect(cookSelects.nth(1).locator("option:checked")).toHaveText(
       "D - Carol Davis",
     );
-    await expect(costInputs.nth(1)).toHaveValue("40.00");
+    await expect(carolCost).toHaveValue("40.00");
 
     // No other row offers her.
     await expect(cookSelects).toHaveCount(3);
@@ -593,7 +747,7 @@ test.describe("Meal Editing", () => {
     const answer = page.waitForResponse(
       (r) => r.url().includes("/api/v1/meals/42/bills") && r.status() === 200,
     );
-    await costInputs.first().fill("35.00");
+    await janeCost.fill("35.00");
     await answer;
     expect(billsPayloads).toHaveLength(1);
     expect(billsPayloads[0].edits).toEqual([
@@ -604,7 +758,7 @@ test.describe("Meal Editing", () => {
         to: { amount: "35.00", no_cost: false },
       },
     ]);
-    await expect(costInputs.nth(1)).toHaveValue("40.00");
+    await expect(carolCost).toHaveValue("40.00");
   });
 
   test("guest icons (image assets) load correctly via Vite", async ({
@@ -621,18 +775,27 @@ test.describe("Meal Editing", () => {
 
     // Jane's row should have a cow icon in the badge (non-veg guest)
     const janeRow = janeCell.locator("xpath=ancestor::tr");
-    const cowIcon = janeRow.locator('.badge img[alt="cow-icon"]');
+    const cowIcon = janeRow
+      .locator(".badge")
+      .getByRole("img", { name: "guest who eats meat" });
     await expect(cowIcon).toBeVisible();
 
     // Verify the image actually loaded (not a broken image)
     const naturalWidth = await cowIcon.evaluate((el) => el.naturalWidth);
     expect(naturalWidth).toBeGreaterThan(0);
 
-    // Guest dropdown also has cow and carrot images (for adding guests)
-    const dropdownCow = janeRow.locator(".dropdown-menu img[alt='cow-icon']");
-    const dropdownCarrot = janeRow.locator(
-      ".dropdown-menu img[alt='carrot-icon']",
-    );
+    // Guest dropdown also has cow and carrot images (decorative inside
+    // named buttons)
+    const dropdownCow = janeRow
+      .getByRole("button", {
+        name: "Add a guest of A - Jane Smith who eats meat",
+      })
+      .locator("img");
+    const dropdownCarrot = janeRow
+      .getByRole("button", {
+        name: "Add a vegetarian guest of A - Jane Smith",
+      })
+      .locator("img");
     // Open dropdown to make images visible
     await janeRow.locator(".dropdown-add").click();
     await expect(dropdownCow).toBeVisible({ timeout: 3000 });
@@ -846,11 +1009,17 @@ test.describe("a cook row whose save is on its way", () => {
 
   async function openMeal(page) {
     await page.goto("/meals/42/edit/");
-    const costs = page.getByRole("textbox", { name: "Set meal cost" });
-    await expect(costs.first()).toHaveValue("25.50", { timeout: 10000 });
+    const janeCost = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
+    const blankCost = page
+      .getByRole("textbox", { name: "Set meal cost", exact: true })
+      .first();
+    await expect(janeCost).toHaveValue("25.50", { timeout: 10000 });
     return {
       menus: page.getByRole("combobox", { name: "Select meal cook" }),
-      costs,
+      janeCost,
+      blankCost,
       switches: page.locator('label[for^="no_cost_switch-"]'),
       boxes: page.locator('[aria-label^="No cost"]'),
     };
@@ -864,10 +1033,10 @@ test.describe("a cook row whose save is on its way", () => {
     page,
   }) => {
     const held = await holdBillsSaves(page);
-    const { menus, costs, switches, boxes } = await openMeal(page);
+    const { menus, janeCost, switches, boxes } = await openMeal(page);
 
-    await costs.first().fill("30.00");
-    await costs.first().press("Enter");
+    await janeCost.fill("30.00");
+    await janeCost.press("Enter");
     await expect.poll(() => held.requests.length).toBe(1);
     expect(held.requests[0].postDataJSON().edits).toEqual([
       {
@@ -879,10 +1048,10 @@ test.describe("a cook row whose save is on its way", () => {
     ]);
 
     // Jane's row takes nothing. Its cost box keeps the focus.
-    await expect(costs.first()).toHaveAttribute("readonly", "");
-    await expect(costs.first()).toBeFocused();
-    await costs.first().press("5");
-    await expect(costs.first()).toHaveValue("30.00");
+    await expect(janeCost).toHaveAttribute("readonly", "");
+    await expect(janeCost).toBeFocused();
+    await janeCost.press("5");
+    await expect(janeCost).toHaveValue("30.00");
     // A person can still open the menu and pick. Playwright will not
     // pick in a menu marked aria-disabled, so the pick is made the way
     // the browser makes it: a new value, then a change event.
@@ -903,10 +1072,10 @@ test.describe("a cook row whose save is on its way", () => {
     await expect(menus.nth(1)).toHaveValue("2");
 
     held.release();
-    await expect(costs.first()).not.toHaveAttribute("readonly");
+    await expect(janeCost).not.toHaveAttribute("readonly");
     await expect(menus.first()).not.toHaveAttribute("aria-disabled");
-    await costs.first().fill("31.00");
-    await expect(costs.first()).toHaveValue("31.00");
+    await janeCost.fill("31.00");
+    await expect(janeCost).toHaveValue("31.00");
   });
 
   // The lock shows nothing for the first second: most saves are answered
@@ -917,9 +1086,9 @@ test.describe("a cook row whose save is on its way", () => {
     page,
   }) => {
     const held = await holdBillsSaves(page);
-    const { costs } = await openMeal(page);
+    const { janeCost } = await openMeal(page);
     const look = () =>
-      costs.first().evaluate((box) => {
+      janeCost.evaluate((box) => {
         const style = window.getComputedStyle(box);
         return {
           background: style.backgroundColor,
@@ -929,15 +1098,15 @@ test.describe("a cook row whose save is on its way", () => {
         };
       });
 
-    await costs.first().fill("30.00");
+    await janeCost.fill("30.00");
     // The box's colors change over 0.1 seconds (components.css), and
     // the fill just gave it the focus, so its border is still turning
     // red. Read its look once that is done.
     await page.waitForTimeout(300);
     const unlocked = await look();
-    await costs.first().press("Enter");
+    await janeCost.press("Enter");
     await expect.poll(() => held.requests.length).toBe(1);
-    await expect(costs.first()).toHaveAttribute("readonly", "");
+    await expect(janeCost).toHaveAttribute("readonly", "");
     // A change of color would be done by now. The spinner is not there
     // yet.
     await page.waitForTimeout(500);
@@ -945,37 +1114,37 @@ test.describe("a cook row whose save is on its way", () => {
     expect(await look()).toEqual(unlocked);
 
     held.release();
-    await expect(costs.first()).not.toHaveAttribute("readonly");
+    await expect(janeCost).not.toHaveAttribute("readonly");
   });
 
   test("shows a spinner in its cost box once the save has waited one second", async ({
     page,
   }) => {
     const held = await holdBillsSaves(page);
-    const { costs } = await openMeal(page);
+    const { janeCost, blankCost } = await openMeal(page);
     const spinner = page.locator(".cost-spinner");
 
-    await costs.first().fill("30.00");
-    await costs.first().press("Enter");
+    await janeCost.fill("30.00");
+    await janeCost.press("Enter");
     await expect.poll(() => held.requests.length).toBe(1);
     await expect(spinner).toHaveCount(0);
-    await expect(costs.first()).not.toHaveAttribute("aria-busy");
+    await expect(janeCost).not.toHaveAttribute("aria-busy");
 
     await expect(spinner).toHaveCount(1, { timeout: 3000 });
     await expect(spinner).toBeVisible();
-    await expect(costs.first()).toHaveAttribute("aria-busy", "true");
+    await expect(janeCost).toHaveAttribute("aria-busy", "true");
     // Inside the cost box: its middle is over the box.
-    const box = await costs.first().boundingBox();
+    const box = await janeCost.boundingBox();
     const mark = await spinner.boundingBox();
     expect(mark.x).toBeGreaterThan(box.x);
     expect(mark.x + mark.width).toBeLessThan(box.x + box.width);
     expect(mark.y).toBeGreaterThan(box.y);
     expect(mark.y + mark.height).toBeLessThan(box.y + box.height);
-    await expect(costs.nth(1)).not.toHaveAttribute("aria-busy");
+    await expect(blankCost).not.toHaveAttribute("aria-busy");
 
     held.release();
     await expect(spinner).toHaveCount(0);
-    await expect(costs.first()).not.toHaveAttribute("aria-busy");
+    await expect(janeCost).not.toHaveAttribute("aria-busy");
   });
 
   // A save on its way goes by XMLHttpRequest, and the browser ends it
@@ -992,9 +1161,9 @@ test.describe("a cook row whose save is on its way", () => {
     page,
   }) => {
     const held = await holdBillsSaves(page);
-    const { costs } = await openMeal(page);
-    await costs.first().fill("30.00");
-    await costs.first().press("Enter");
+    const { janeCost } = await openMeal(page);
+    await janeCost.fill("30.00");
+    await janeCost.press("Enter");
     await expect.poll(() => held.requests.length).toBe(1);
 
     await page.evaluate(() => {
@@ -1017,8 +1186,8 @@ test.describe("a cook row whose save is on its way", () => {
 
     // The page stays open, so it reads the first try's answer.
     held.release();
-    await expect(costs.first()).not.toHaveAttribute("readonly");
-    await expect(costs.first()).toHaveValue("30.00");
+    await expect(janeCost).not.toHaveAttribute("readonly");
+    await expect(janeCost).toHaveValue("30.00");
   });
 
   // Logout waits 5 seconds at most for a save on its way, then signs
@@ -1051,14 +1220,14 @@ test.describe("a cook row whose save is on its way", () => {
       else releaseFirst();
       return route.fallback();
     });
-    const { costs } = await openMeal(page);
-    await costs.first().fill("30.00");
-    await costs.first().press("Enter");
+    const { janeCost, blankCost } = await openMeal(page);
+    await janeCost.fill("30.00");
+    await janeCost.press("Enter");
     await expect.poll(() => requests.length).toBe(1);
 
     await page.getByRole("button", { name: /^logout/ }).click();
     // The cook rows take no edit while logout waits.
-    await expect(costs.nth(1)).toBeDisabled();
+    await expect(blankCost).toBeDisabled();
     await expect(page.locator('input[aria-label="email"]')).toBeVisible({
       timeout: 10000,
     });
@@ -1082,9 +1251,9 @@ test.describe("a cook row whose save is on its way", () => {
     page,
   }) => {
     const held = await holdBillsSaves(page);
-    const { costs } = await openMeal(page);
+    const { janeCost } = await openMeal(page);
 
-    await costs.first().fill("30.00");
+    await janeCost.fill("30.00");
     await page.evaluate(() => {
       Object.defineProperty(window.document, "visibilityState", {
         value: "hidden",
@@ -1106,6 +1275,6 @@ test.describe("a cook row whose save is on its way", () => {
       },
     ]);
     held.release();
-    await expect(costs.first()).not.toHaveAttribute("readonly");
+    await expect(janeCost).not.toHaveAttribute("readonly");
   });
 });

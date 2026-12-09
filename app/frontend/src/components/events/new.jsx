@@ -13,7 +13,7 @@ import TimeSelect from "../modal_form/time_select";
 import { buildStartEndPayload } from "../modal_form/payload";
 import { sixMonthsAfter } from "../modal_form/last_day";
 
-function EventsNew({ handleCloseModal, setDirty, setErrorShown }) {
+function EventsNew({ handleCloseModal, setDirty, setErrorShown, titleId }) {
   const store = useStore();
   const params = useParams();
 
@@ -74,7 +74,11 @@ function EventsNew({ handleCloseModal, setDirty, setErrorShown }) {
 
   return (
     <div>
-      <ModalFormHeader title="New Event" onClose={handleCloseModal} />
+      <ModalFormHeader
+        title="New Event"
+        titleId={titleId}
+        onClose={handleCloseModal}
+      />
       <FormMessages
         messages={formMessages.messages}
         close={formMessages.close}

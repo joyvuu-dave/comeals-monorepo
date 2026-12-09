@@ -45,8 +45,8 @@ test.describe("Rotation modal (real backend)", () => {
     // the list. Nobody has signed up for this rotation, so nobody is
     // struck through.
     await expect(modal.locator("li")).toHaveText([
-      "A - Jane Smith",
-      "B - Bob Johnson",
+      "A - Jane Smith, not signed up",
+      "B - Bob Johnson, not signed up",
     ]);
     await expect(modal.locator("s")).toHaveCount(0);
   });
@@ -63,8 +63,8 @@ test.describe("Rotation modal (real backend)", () => {
       timeout: 10000,
     });
     await expect(modal.locator("li")).toHaveText([
-      "A - Jane Smith",
-      "B - Bob Johnson",
+      "A - Jane Smith, signed up",
+      "B - Bob Johnson, not signed up",
     ]);
     // Jane cooks this rotation's one meal in the seed; Bob does not.
     await expect(modal.locator("s")).toHaveText(["A - Jane Smith"]);

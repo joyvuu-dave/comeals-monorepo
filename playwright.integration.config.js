@@ -1,5 +1,5 @@
 // @ts-check
-import { defineConfig } from "@playwright/test";
+import { defineConfig, devices } from "@playwright/test";
 // 3001 in the main checkout; an agent worktree gets its own port
 // through .env (#65). bin/test-integration reads the same .env line.
 import ports from "./tests/helpers/ports.js";
@@ -48,7 +48,13 @@ export default defineConfig({
   projects: [
     {
       name: "integration",
-      use: { browserName: "chromium" },
+      // Match real desktop Chrome instead of HeadlessChrome so
+      // react-modal takes Chrome's Tab path (integration-webkit covers
+      // Safari). See playwright.config.js.
+      use: {
+        browserName: "chromium",
+        userAgent: devices["Desktop Chrome"].userAgent,
+      },
     },
     // Same tests under WebKit (Safari's engine) — see the webkit
     // project in playwright.config.js for why.

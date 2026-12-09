@@ -57,15 +57,31 @@ describe("Extras", () => {
   });
 
   // Meal#extrasLocked: an Extras save, or a request from the sign-up
-  // list, is waiting (S4). The boxes then look the way they always
-  // looked while an Extras save waits.
-  it("disables the boxes while the meal's Extras are locked", () => {
-    renderExtras(makeStore({ extrasLocked: true }));
-    expect(screen.getByLabelText("Set Extras to 1")).toBeDisabled();
+  // list, is waiting (S4). Keep the inputs focusable with aria-disabled
+  // instead of HTML disabled so keyboard focus does not drop to body
+  // while a save runs, and ignore clicks until the lock clears.
+  it("marks the boxes aria-disabled and ignores clicks while Extras are locked", () => {
+    const store = makeStore({ extrasLocked: true });
+    renderExtras(store);
+    const box = screen.getByLabelText("Set Extras to 1");
+    expect(box).not.toBeDisabled();
+    expect(box).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(box);
+    expect(store.meal.setExtras).not.toHaveBeenCalled();
   });
 
   it("leaves the boxes usable while nothing waits", () => {
     renderExtras(makeStore());
-    expect(screen.getByLabelText("Set Extras to 1")).toBeEnabled();
+    const box = screen.getByLabelText("Set Extras to 1");
+    expect(box).toBeEnabled();
+    expect(box).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("renders unchecked boxes safely before a meal has loaded", () => {
+    renderExtras(observable({ meal: null }));
+    const box = screen.getByLabelText("Set Extras to 1");
+    expect(box).not.toBeChecked();
+    expect(box).toBeEnabled();
+    expect(() => fireEvent.click(box)).not.toThrow();
   });
 });

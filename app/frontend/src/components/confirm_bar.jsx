@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 // A yes/no bar for actions that deserve a pause before they happen.
 // The popup contract on this shared screen: the question does the
@@ -19,6 +19,7 @@ const ConfirmBar = ({
   ariaLabel,
   onYes,
   onDismiss,
+  returnFocusTo,
   armMs = 0,
   className = "",
 }) => {
@@ -32,6 +33,60 @@ const ConfirmBar = ({
     noButtonRef.current.focus();
   }, []);
 
+  // In WebKit on Linux, a click on a <label> sends a click to its
+  // checkbox first. That click opens this bar, and No gets the focus.
+  // Then, before the click event ends, the browser moves the focus to
+  // the checkbox. So check again in the next task, and move the focus
+  // back to No if the control that opened the bar has it. A
+  // MessageChannel message arrives after the click event, and a test
+  // that pauses the clock does not delay it.
+  //
+  // This effect is apart from the one above on purpose: if a caller
+  // gave a new returnFocusTo object at a later render, this one would
+  // run again, and the one above must not.
+  useEffect(() => {
+    if (!returnFocusTo?.current) return undefined;
+    let active = true;
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      channel.port2.close();
+      if (active && document.activeElement === returnFocusTo.current) {
+        noButtonRef.current?.focus();
+      }
+    };
+    channel.port2.postMessage(null);
+    return () => {
+      active = false;
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      channel.port2.close();
+    };
+  }, [returnFocusTo]);
+
+  // Return focus to the control that opened the bar when No is clicked
+  // or activated. Do not check document.activeElement here: WebKit
+  // blurs the No button to body on mousedown before click fires.
+  const dismissNo = useCallback(() => {
+    onDismiss();
+    if (returnFocusTo?.current) {
+      returnFocusTo.current.focus();
+    }
+  }, [onDismiss, returnFocusTo]);
+
+  // Return focus on Escape while focus is inside the bar or on body
+  // (nowhere), so pressing Escape after focus moved to another control
+  // leaves it on that control.
+  const dismissEscape = useCallback(() => {
+    const active = document.activeElement;
+    const shouldReturnFocus =
+      barRef.current.contains(active) || active === document.body;
+    onDismiss();
+    if (shouldReturnFocus && returnFocusTo?.current) {
+      returnFocusTo.current.focus();
+    }
+  }, [onDismiss, returnFocusTo]);
+
   useEffect(() => {
     const onMouseDown = (e) => {
       if (barRef.current && !barRef.current.contains(e.target)) {
@@ -40,7 +95,7 @@ const ConfirmBar = ({
     };
     const onKeyDown = (e) => {
       if (e.key === "Escape") {
-        onDismiss();
+        dismissEscape();
       }
     };
     document.addEventListener("mousedown", onMouseDown);
@@ -49,7 +104,7 @@ const ConfirmBar = ({
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [onDismiss]);
+  }, [onDismiss, dismissEscape]);
 
   return (
     <div
@@ -57,6 +112,9 @@ const ConfirmBar = ({
       ref={barRef}
       role="alertdialog"
       aria-label={ariaLabel}
+      // Keep focus where it was when a click inside the bar does not
+      // close it (the question text, or Yes during armMs).
+      onMouseDown={(e) => e.preventDefault()}
     >
       <span className="confirm-bar-question">{question}</span>
       <span className="confirm-bar-buttons">
@@ -74,7 +132,7 @@ const ConfirmBar = ({
           type="button"
           className="button confirm-bar-no"
           ref={noButtonRef}
-          onClick={onDismiss}
+          onClick={dismissNo}
         >
           No
         </button>

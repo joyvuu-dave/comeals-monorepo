@@ -378,6 +378,43 @@ test.describe("Visual Baselines", () => {
     await expect(box).toHaveScreenshot("meal-large-text-phone.png");
   });
 
+  // A phone turned on its side is wide enough for the desktop layout
+  // (874px) in 402px of height.
+  test("calendar on a phone on its side", async ({ page, context }) => {
+    await page.setViewportSize({ width: 874, height: 402 });
+    await setupAuthenticatedPage(page, context);
+    await page.clock.setFixedTime(FROZEN_NOW);
+
+    await page.goto("/calendar/all/2026-01-15/");
+    await page.waitForLoadState("networkidle");
+    await expect(page.locator(".rbc-calendar")).toBeVisible({ timeout: 10000 });
+    await expect(page.locator(".rbc-event").first()).toBeVisible({
+      timeout: 10000,
+    });
+
+    await expectAccessible(page);
+    await expect(page).toHaveScreenshot("calendar-phone-on-its-side.png", {
+      fullPage: true,
+    });
+  });
+
+  test("meal page on a phone on its side", async ({ page, context }) => {
+    await page.setViewportSize({ width: 874, height: 402 });
+    await setupAuthenticatedPage(page, context);
+    await page.clock.setFixedTime(FROZEN_NOW);
+
+    await page.goto("/meals/42/edit/");
+    await page.waitForLoadState("networkidle");
+    await expect(
+      page.getByRole("cell", { name: "A - Jane Smith", exact: true }),
+    ).toBeVisible({ timeout: 10000 });
+
+    await expectAccessible(page);
+    await expect(page).toHaveScreenshot("meal-phone-on-its-side.png", {
+      fullPage: true,
+    });
+  });
+
   test("event creation form", async ({ page, context }) => {
     await setupAuthenticatedPage(page, context);
 
@@ -439,6 +476,11 @@ test.describe("Visual Baselines", () => {
 
     await expectAccessible(page);
     await expect(overlay).toHaveScreenshot("day-picker.png");
+
+    // Dismiss the picker with an outside click so the hidden scroll
+    // spacer branch renders during the visual suite (bin/visual-coverage).
+    await modal.locator("h2").click();
+    await expect(overlay).toBeHidden();
   });
 
   test("event edit form", async ({ page, context }) => {
@@ -1032,7 +1074,11 @@ test.describe("Visual Baselines", () => {
         .getByRole("cell", { name: "A - Jane Smith", exact: true })
         .locator("xpath=ancestor::tr");
       await janeRow.locator(".dropdown-add").click();
-      await janeRow.locator(".dropdown-menu img[alt='cow-icon']").click();
+      await janeRow
+        .getByRole("button", {
+          name: "Add a guest of A - Jane Smith who eats meat",
+        })
+        .click();
       await expect(messages(page).first()).toHaveText(JANE_GUEST_MAYBE);
     }
 
@@ -1151,7 +1197,9 @@ test.describe("Visual Baselines", () => {
         await route.abort("connectionfailed");
       });
       await page.goto("/meals/42/edit/");
-      const cost = page.getByRole("textbox", { name: "Set meal cost" }).first();
+      const cost = page.getByRole("textbox", {
+        name: "Set meal cost for Jane Smith",
+      });
       await expect(cost).toHaveValue("25.50", { timeout: 10000 });
       const sent = page.waitForRequest(
         (r) =>
@@ -1238,7 +1286,9 @@ test.describe("Visual Baselines", () => {
 
       await page.goto("/calendar/all/2026-01-15/");
       await expect(
-        page.locator("text=Heads up — you've been signed out"),
+        page
+          .getByRole("region", { name: "Signed out" })
+          .getByText("Heads up — you've been signed out"),
       ).toBeVisible({ timeout: 10000 });
       await page.waitForTimeout(500);
 
@@ -1279,7 +1329,9 @@ test.describe("Visual Baselines", () => {
     });
 
     await page.clock.fastForward(5 * 60 * 1000 + 1000);
-    const banner = page.locator("text=A new version is available.");
+    const banner = page
+      .getByRole("region", { name: "New version" })
+      .getByText("A new version is available.");
     await expect(banner).toBeVisible({ timeout: 10000 });
 
     await expectAccessible(page);
@@ -1594,7 +1646,12 @@ test.describe("Visual Baselines", () => {
       exact: true,
     });
     await expect(bobCell).toHaveAttribute("style", /not-allowed/);
-    await expect(page.locator('img[alt="carrot-icon"]').first()).toBeVisible();
+    await expect(
+      page
+        .locator(".badge")
+        .getByRole("img", { name: "vegetarian guest" })
+        .first(),
+    ).toBeVisible();
     await page.waitForTimeout(500);
 
     await expectAccessible(page);
@@ -1782,7 +1839,11 @@ test.describe("Visual Baselines", () => {
         request.method() === "POST" &&
         request.url().endsWith("/meals/42/residents/1/guests"),
     );
-    await janeMenu.locator("img[alt='cow-icon']").click();
+    await janeMenu
+      .getByRole("button", {
+        name: "Add a guest of A - Jane Smith who eats meat",
+      })
+      .click();
     await posted;
 
     // Guard the story before diffing pixels. Jane's guest is not
@@ -1793,7 +1854,9 @@ test.describe("Visual Baselines", () => {
     await janeAdd.click({ force: true });
     await expect(janeMenu).not.toHaveClass(/active/);
     await expect(
-      janeRow.locator(".badge", { has: page.locator("img[alt='cow-icon']") }),
+      janeRow.locator(".badge", {
+        has: page.getByRole("img", { name: "guest who eats meat" }),
+      }),
     ).toHaveText("1");
     await expect(total).toHaveText("4");
     for (let n = 0; n <= 8; n++) {
@@ -1857,11 +1920,18 @@ test.describe("Visual Baselines", () => {
 
     await page.goto("/meals/42/edit/");
     await page.waitForLoadState("networkidle");
-    const costs = page.getByRole("textbox", { name: "Set meal cost" });
-    await expect(costs.first()).toHaveValue("25.50", { timeout: 10000 });
-    await expect(costs.first()).toBeEnabled();
-    await expect(costs.nth(1)).toBeDisabled();
-    await expect(costs.nth(2)).toBeDisabled();
+    const janeCost = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
+    const blankCosts = page.getByRole("textbox", {
+      name: "Set meal cost",
+      exact: true,
+    });
+    await expect(janeCost).toHaveValue("25.50", { timeout: 10000 });
+    await expect(janeCost).toBeEnabled();
+    await expect(blankCosts).toHaveCount(2);
+    await expect(blankCosts.nth(0)).toBeDisabled();
+    await expect(blankCosts.nth(1)).toBeDisabled();
     await page.waitForTimeout(500);
 
     const cooksBox = page
@@ -1881,11 +1951,13 @@ test.describe("Visual Baselines", () => {
 
     await page.goto("/meals/42/edit/");
     await page.waitForLoadState("networkidle");
-    const costs = page.getByRole("textbox", { name: "Set meal cost" });
-    await expect(costs.first()).toHaveValue("25.50", { timeout: 10000 });
-    await costs.first().fill("30.00");
-    await costs.first().press("Enter");
-    await expect(costs.first()).toHaveAttribute("aria-busy", "true", {
+    const janeCost = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
+    await expect(janeCost).toHaveValue("25.50", { timeout: 10000 });
+    await janeCost.fill("30.00");
+    await janeCost.press("Enter");
+    await expect(janeCost).toHaveAttribute("aria-busy", "true", {
       timeout: 5000,
     });
     await expect(page.locator(".cost-spinner")).toBeVisible();

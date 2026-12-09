@@ -3,6 +3,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -29,6 +30,7 @@ import ProfileEdit from "../profile/edit";
 import { isCommonHouse } from "../../helpers/session";
 import ConfirmModal from "../app/confirm_modal";
 import watchDialogFocus from "../../helpers/watch_dialog_focus";
+import { usePageTitle } from "../../helpers/use_page_title";
 
 import WebcalLinks from "./webcal_links";
 import CalendarChip, { CalendarChipCell } from "./calendar_chip";
@@ -85,6 +87,22 @@ export const MODAL_FORMS = {
   events: { new: EventsNew, edit: EventsEdit },
   rotations: { show: RotationsShow },
   profile: { edit: ProfileEdit },
+};
+
+// The heading each modal shows, used for the page title and dialog
+// fallback label. Matches the visible heading in each form.
+const MODAL_TITLES = {
+  "guest-room-reservations": {
+    new: "New Guest Room Reservation",
+    edit: "Edit Guest Room Reservation",
+  },
+  "common-house-reservations": {
+    new: "New Common House Reservation",
+    edit: "Edit Common House Reservation",
+  },
+  events: { new: "New Event", edit: "Edit Event" },
+  rotations: { show: "Rotation" },
+  profile: { edit: "Your Profile" },
 };
 
 // Module-level constants so react-big-calendar's prop identity stays stable
@@ -302,6 +320,8 @@ const MainCalendar = observer(() => {
   // leaves a dirty one (back_to_today.tsx). Nothing here reads it while
   // drawing, so a keystroke in a form does not draw the calendar again.
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const overlayMouseDownRef = useRef(false);
+  const modalTitleId = useId();
 
   const setModalDirty = useCallback(function (value) {
     storeRef.current.setCalendarFormDirty(value);
@@ -474,6 +494,9 @@ const MainCalendar = observer(() => {
     return cache.date;
   }
 
+  const monthTitle = dayjs.utc(params.date).format("MMMM YYYY");
+  const calendarTitle = `${monthTitle} - Calendar`;
+
   function renderModal() {
     if (typeof params.modal === "undefined") {
       return null;
@@ -487,12 +510,25 @@ const MainCalendar = observer(() => {
       <Form
         id={params.id}
         eventId={params.id}
+        titleId={modalTitleId}
+        monthTitle={monthTitle}
         handleCloseModal={handleCloseModal}
         setDirty={setModalDirty}
         setErrorShown={setModalErrorShown}
       />
     );
   }
+
+  const modalTitle =
+    params.modal && MODAL_TITLES[params.modal]
+      ? MODAL_TITLES[params.modal][params.view]
+      : null;
+  usePageTitle(
+    modalTitle ? `${modalTitle} - ${calendarTitle}` : calendarTitle,
+    1,
+  );
+  const modalAria = modalTitle ? { labelledby: modalTitleId } : undefined;
+  const modalLabel = modalTitle ? undefined : "Dialog";
 
   // The observable "today" (community timezone, "YYYY-MM-DD").
   // Reading it here subscribes this render to the store's midnight
@@ -575,7 +611,8 @@ const MainCalendar = observer(() => {
       </div>
       <Modal
         isOpen={typeof params.modal !== "undefined"}
-        contentLabel="Event Modal"
+        contentLabel={modalLabel}
+        aria={modalAria}
         onRequestClose={handleCloseModal}
         contentRef={watchDialogFocus}
         // react-modal's own overlay-click detection breaks after a day
@@ -584,11 +621,13 @@ const MainCalendar = observer(() => {
         // never bubbles to the overlay — and the overlay's click
         // handler is the only place react-modal resets its internal
         // shouldClose flag. The flag stays false, and the next click
-        // outside the form does nothing and shows nothing. Only a
-        // second click reaches the gate. So the built-in path is off, and the
-        // overlay closes on its own mousedown instead: a press that
-        // starts on the overlay itself is a close request, and no
-        // widget inside the form can stop a mousedown it never sees.
+        // outside the form does nothing and shows nothing. So the
+        // built-in path is off, and the overlay tracks press and
+        // release itself: a dialog closes only when both mousedown and
+        // mouseup happen on the overlay (WCAG 2.5.2). Using mouseup
+        // instead of click also stops a press on the overlay released
+        // inside the form from closing it (the browser sets click's
+        // target to the common ancestor, which is the overlay).
         // Escape still arrives through onRequestClose.
         shouldCloseOnOverlayClick={false}
         overlayElement={(props, contentElement) => (
@@ -596,7 +635,17 @@ const MainCalendar = observer(() => {
             {...props}
             onMouseDown={(e) => {
               props.onMouseDown(e);
-              if (e.target === e.currentTarget) {
+              overlayMouseDownRef.current =
+                e.button === 0 && e.target === e.currentTarget;
+            }}
+            onMouseUp={(e) => {
+              const startedOnOverlay = overlayMouseDownRef.current;
+              overlayMouseDownRef.current = false;
+              if (
+                e.button === 0 &&
+                startedOnOverlay &&
+                e.target === e.currentTarget
+              ) {
                 handleCloseModal();
               }
             }}

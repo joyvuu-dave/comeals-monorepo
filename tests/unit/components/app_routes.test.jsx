@@ -22,20 +22,31 @@ function renderAt(address, elements = elementsNamed()) {
   );
 }
 
+const EXPECTED_TITLES = {
+  login: "Sign in - Comeals",
+  resetPassword: "Reset password - Comeals",
+  confirmEmail: "Confirm email - Comeals",
+  calendar: "Calendar - Comeals",
+  meal: "Dinner - Comeals",
+};
+
 describe("AppRoutes", () => {
   it.each(
     Object.entries(PAGES).flatMap(([name, page]) =>
       page.examples.map((example) => [example, name]),
     ),
-  )("shows %s as the %s page", (example, name) => {
+  )("shows %s as the %s page and sets its title", (example, name) => {
+    document.title = "Comeals";
     renderAt(example);
 
     expect(screen.getByText(`page ${name}`)).toBeInTheDocument();
+    expect(document.title).toBe(EXPECTED_TITLES[name]);
   });
 
   it.each(["/foo", "/calendar", "/meals/1/edit/x", "/reset-password/tok"])(
-    "shows Page not found at %s, with a way back",
+    "shows Page not found at %s, with a way back and a title",
     (address) => {
+      document.title = "Comeals";
       renderAt(address);
 
       expect(
@@ -44,6 +55,7 @@ describe("AppRoutes", () => {
       expect(
         screen.getByRole("link", { name: "Go to Comeals" }),
       ).toHaveAttribute("href", "/");
+      expect(document.title).toBe("Page not found - Comeals");
     },
   );
 

@@ -310,7 +310,9 @@ test.describe("Idle timer (real backend)", () => {
           .postDataJSON()
           .edits.some((edit) => edit.to && edit.to.amount === "42.50"),
     );
-    await page.locator('[aria-label="Set meal cost"]').first().fill("42.50");
+    await page
+      .getByRole("textbox", { name: "Set meal cost for Jane Smith" })
+      .fill("42.50");
 
     // The timer ends one second before the row's own wait would.
     await page.clock.runFor(1000);
@@ -325,7 +327,9 @@ test.describe("Idle timer (real backend)", () => {
     await page.goBack();
     await loaded;
     await expect(page).toHaveURL(endsWith(mealPath));
-    const cost = page.locator('[aria-label="Set meal cost"]').first();
+    const cost = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     await expect(cost).toHaveValue("42.50");
     const cleared = page.waitForResponse(
       (r) =>

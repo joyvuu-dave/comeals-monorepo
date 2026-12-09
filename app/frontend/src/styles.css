@@ -690,12 +690,43 @@ under the control, and Yes stays at the far right, away from it.
   padding-block: var(--space-2);
 }
 
+/* Keep a focused control above the sticky button row when Tab scrolls
+   the dialog to it, so the control and its focus ring are not hidden
+   behind .form-actions. Apply to controls outside .form-actions so
+   clicking a sticky submit or delete button does not scroll the form.
+   Leave ConfirmModal ([data-confirm]) out because it has no sticky
+   button row, and a large scroll-margin-bottom pushes a focused button
+   above the top edge when the confirm dialog scrolls (#332). */
+.ReactModal__Content:not([data-confirm])
+  :is(input, select, textarea, button, a) {
+  scroll-margin-bottom: calc(var(--control-height) + var(--space-8));
+}
+
+.ReactModal__Content .form-actions button {
+  scroll-margin-bottom: 0;
+}
+
+/* On a tiny screen with 200% text a two-word confirm button (such as
+   "Keep editing") can be wider than the confirm dialog; let its text
+   wrap inside the dialog instead of clipping off the left edge (#332).
+   Keep a 6 px scroll margin above and below so the 3 px focus ring
+   (2 px outside the button, 5 px in all) is not clipped when the
+   confirm dialog scrolls to a focused button. */
+.ReactModal__Content[data-confirm] button {
+  max-width: 100%;
+  scroll-margin-block: 6px;
+  white-space: normal;
+}
+
 /* react-modal sets a 40px gap around the form box and 20px inside it.
    In a window 180 pixels tall (a laptop at 400%) that left about 60
    pixels for the form, less than its title and buttons. In a short
-   window the gaps shrink. !important: react-modal sets them inline. */
+   window the gaps shrink. !important: react-modal sets them inline.
+   Leave ConfirmModal ([data-confirm]) out because it centers itself
+   with top/left 50% and translate(-50%, -50%); overriding inset would
+   push it off screen (#332). */
 @media all and (max-height: 480px) {
-  .ReactModal__Content {
+  .ReactModal__Content:not([data-confirm]) {
     inset: 8px !important;
     padding: var(--space-2) !important;
   }

@@ -993,10 +993,6 @@ textarea {
 .switch input:checked + label:after {
   margin-left: 1.6875rem;
 }
-.switch input:focus + label:before {
-  box-shadow: 0 0 0 2px var(--brand-red-focus);
-  outline: none;
-}
 .switch input:disabled + label {
   cursor: not-allowed;
   opacity: 0.5;
@@ -1165,6 +1161,33 @@ table.table-striped tr:nth-child(odd) td {
 :focus-visible {
   outline: 3px solid var(--focus-ring) !important;
   outline-offset: 2px !important;
+}
+/* Switches hide their real checkbox (1px, clipped) and Extras uses
+   pretty-checkbox (opacity: 0), so the focus ring on the input cannot
+   be seen. Draw the same ring on the visible track or circle instead. */
+.switch input:focus-visible + label::before,
+.pretty input:focus-visible ~ .state label::before {
+  outline: 3px solid var(--focus-ring) !important;
+  outline-offset: 2px !important;
+}
+/* Extras boxes use aria-disabled while a save or sign-up waits so the
+   checkbox keeps focus. Match pretty-checkbox's dimmed disabled look
+   without display: none. */
+.pretty input[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+.pretty input[aria-disabled="true"] ~ * {
+  opacity: 0.5;
+}
+/* Day-picker buttons use the single :focus-visible ring, not the
+   button:focus red shadow. Disabled buttons pass pointer presses
+   through to their cell so the popup's mousedown handler keeps the
+   picker open and keeps focus where it was. */
+.rdp-root button:focus {
+  box-shadow: none;
+}
+.rdp-root button:disabled {
+  pointer-events: none;
 }
 /* An element with tabindex="-1" is not a Tab stop. Script puts the
    focus there (react-modal on the dialog box when it opens, so Escape

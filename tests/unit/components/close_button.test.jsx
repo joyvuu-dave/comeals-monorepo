@@ -90,13 +90,20 @@ describe("CloseButton", () => {
     expect(screen.queryByText("Bob Johnson")).not.toBeInTheDocument();
   });
 
-  it("No on the confirm leaves the meal open", () => {
+  it("No on the confirm leaves the meal open and returns focus to the button", () => {
     const store = makeStore({ cooksMissingCost: ["Bob Johnson"] });
     renderButton(store);
-    fireEvent.click(screen.getByRole("button", { name: "Open / Close Meal" }));
+    const button = screen.getByRole("button", { name: "Open / Close Meal" });
+    fireEvent.click(button);
 
     fireEvent.click(screen.getByRole("button", { name: "No" }));
     expect(store.toggleClosed).not.toHaveBeenCalled();
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(button).toHaveFocus();
+
+    fireEvent.click(button);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(button).toHaveFocus();
   });
 });

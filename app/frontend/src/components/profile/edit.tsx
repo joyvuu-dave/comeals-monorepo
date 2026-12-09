@@ -41,6 +41,7 @@ interface Props {
   handleCloseModal: () => void;
   setDirty: (dirty: boolean) => void;
   setErrorShown: (shown: boolean) => void;
+  titleId?: string;
 }
 
 // The form's values from a profile the server sent. The email box shows
@@ -77,7 +78,12 @@ function keepUsername(profile: Profile) {
 // no email. A draft with a Save button, like every calendar form (ADR
 // 0006). The Common House screen has no profile, and the calendar shows
 // it no link here.
-function ProfileEdit({ handleCloseModal, setDirty, setErrorShown }: Props) {
+function ProfileEdit({
+  handleCloseModal,
+  setDirty,
+  setErrorShown,
+  titleId,
+}: Props) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [values, setValues] = useState<Values | null>(null);
   const [saving, setSaving] = useState(false);
@@ -185,7 +191,11 @@ function ProfileEdit({ handleCloseModal, setDirty, setErrorShown }: Props) {
 
   return (
     <div>
-      <ModalFormHeader title="Your Profile" onClose={handleCloseModal} />
+      <ModalFormHeader
+        title="Your Profile"
+        titleId={titleId}
+        onClose={handleCloseModal}
+      />
       <FormMessages
         messages={formMessages.messages}
         close={formMessages.close}
@@ -199,6 +209,7 @@ function ProfileEdit({ handleCloseModal, setDirty, setErrorShown }: Props) {
             <input
               id="profile-name"
               type="text"
+              autoComplete="name"
               value={values.name}
               onChange={(e) => change({ name: e.target.value })}
               disabled={saving}
@@ -209,6 +220,7 @@ function ProfileEdit({ handleCloseModal, setDirty, setErrorShown }: Props) {
               id="profile-email"
               type="email"
               autoCapitalize="none"
+              autoComplete="email"
               value={values.email}
               onChange={(e) => change({ email: e.target.value })}
               disabled={saving}
@@ -245,6 +257,7 @@ function ProfileEdit({ handleCloseModal, setDirty, setErrorShown }: Props) {
                 <input
                   id={`profile-child-${child.id}-name`}
                   type="text"
+                  autoComplete="off"
                   value={child.name}
                   onChange={(e) =>
                     changeChild(child.id, { name: e.target.value })

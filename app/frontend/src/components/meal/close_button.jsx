@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { observer } from "mobx-react-lite";
 import { useStore } from "../../helpers/store_context";
 import ConfirmBar from "../confirm_bar";
@@ -6,6 +6,7 @@ import ConfirmBar from "../confirm_bar";
 const CloseButton = observer(() => {
   const store = useStore();
   const [confirming, setConfirming] = useState(false);
+  const buttonRef = useRef(null);
   const meal = store.meal;
 
   const buttonClass = () => {
@@ -30,6 +31,7 @@ const CloseButton = observer(() => {
   return (
     <>
       <button
+        ref={buttonRef}
         onClick={() => {
           if (needsConfirm) {
             setConfirming(true);
@@ -68,6 +70,7 @@ const CloseButton = observer(() => {
             store.toggleClosed();
           }}
           onDismiss={() => setConfirming(false)}
+          returnFocusTo={buttonRef}
         />
       )}
     </>

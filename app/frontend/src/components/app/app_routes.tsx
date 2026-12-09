@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Routes, Route } from "react-router";
 import { PAGES, NOT_FOUND_PATH } from "../../routes";
+import { usePageTitle } from "../../helpers/use_page_title";
 import NotFound from "./not_found";
 
 // The app's routes: one <Route> for each page in routes.json, the list
@@ -13,6 +14,25 @@ import NotFound from "./not_found";
 // page with no element, or an element with no page, throws: every test
 // that draws the app then fails, with the name in the message.
 type PageName = keyof typeof PAGES;
+
+const PAGE_TITLES: Record<PageName, string> = {
+  login: "Sign in",
+  resetPassword: "Reset password",
+  confirmEmail: "Confirm email",
+  calendar: "Calendar",
+  meal: "Dinner",
+};
+
+function TitledPage({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  usePageTitle(title, 0);
+  return <>{children}</>;
+}
 
 export default function AppRoutes({
   elements,
@@ -33,9 +53,22 @@ export default function AppRoutes({
   return (
     <Routes>
       {pages.map((name) => (
-        <Route key={name} path={PAGES[name].path} element={elements[name]} />
+        <Route
+          key={name}
+          path={PAGES[name].path}
+          element={
+            <TitledPage title={PAGE_TITLES[name]}>{elements[name]}</TitledPage>
+          }
+        />
       ))}
-      <Route path={NOT_FOUND_PATH} element={<NotFound />} />
+      <Route
+        path={NOT_FOUND_PATH}
+        element={
+          <TitledPage title="Page not found">
+            <NotFound />
+          </TitledPage>
+        }
+      />
     </Routes>
   );
 }

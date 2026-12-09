@@ -30,7 +30,9 @@ test.describe("Typing a cost one key at a time", () => {
         .locator('[aria-label="Select meal cook"]')
         .first()
         .selectOption(String(auth.resident_id));
-      const cost = page.locator('[aria-label="Set meal cost"]').first();
+      const cost = page.getByRole("textbox", {
+        name: "Set meal cost for Jane Smith",
+      });
       await cost.fill("");
       await cost.click();
       await cost.pressSequentially(typed, { delay: 50 });

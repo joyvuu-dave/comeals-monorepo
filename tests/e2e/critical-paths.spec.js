@@ -99,9 +99,9 @@ test.describe("Critical Paths", () => {
     const listItems = modal.locator("li");
     const names = await listItems.allTextContents();
     expect(names).toEqual([
-      "A - Jane Smith",
-      "B - Bob Johnson",
-      "C - Alice Williams",
+      "A - Jane Smith, signed up",
+      "B - Bob Johnson, not signed up",
+      "C - Alice Williams, not signed up",
     ]);
 
     // API: GET to /rotations/10
@@ -153,7 +153,7 @@ test.describe("Critical Paths", () => {
     for (let i = 0; i < cookRowCount; i++) {
       await expect(cookSelects.nth(i)).toBeDisabled();
       await expect(
-        page.locator('[aria-label="Set meal cost"]').nth(i),
+        page.locator('input[aria-label^="Set meal cost"]').nth(i),
       ).toBeDisabled();
       await expect(
         page.locator('input[aria-label^="No cost"]').nth(i),
@@ -337,7 +337,9 @@ test.describe("Critical Paths", () => {
     await expect(circleNumber(page, "Total")).toHaveText("3");
     await expect(circleNumber(page, "Late")).toHaveText("1");
     const janeRow = janeCell.locator("xpath=ancestor::tr");
-    const janeCow = janeRow.locator('.badge img[alt="cow-icon"]');
+    const janeCow = janeRow
+      .locator(".badge")
+      .getByRole("img", { name: "guest who eats meat" });
     await expect(janeCow).toHaveCount(1);
 
     // Click Jane's name to remove attendance

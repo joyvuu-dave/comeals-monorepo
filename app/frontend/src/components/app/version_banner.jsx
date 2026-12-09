@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { useStore } from "../../helpers/store_context";
+import toastStore from "../../stores/toast_store";
 
 var POLL_INTERVAL = 5 * 60 * 1000; // 5 minutes
+var MESSAGE = "A new version is available.";
 
 function VersionBanner() {
   var store = useStore();
@@ -65,7 +67,10 @@ function VersionBanner() {
   // screen does not run the old code until someone taps Refresh.
   useEffect(
     function () {
-      if (updateAvailable) store.markNewVersionAvailable();
+      if (updateAvailable) {
+        store.markNewVersionAvailable();
+        toastStore.announce(MESSAGE);
+      }
     },
     [store, updateAvailable],
   );
@@ -78,7 +83,7 @@ function VersionBanner() {
     // A section with a name is a landmark, so a screen reader can find
     // the banner in its list of the page's parts.
     <section className="app-banner app-banner--info" aria-label="New version">
-      <span>A new version is available.</span>
+      <span>{MESSAGE}</span>
       <button
         className="app-banner__button"
         onClick={function () {

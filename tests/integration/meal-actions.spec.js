@@ -88,7 +88,11 @@ test.describe("Meal actions (real backend)", () => {
     await janeRow.locator(".dropdown-add").click();
     const dropdownMenu = janeRow.locator(".dropdown-menu");
     await expect(dropdownMenu).toBeVisible({ timeout: 3000 });
-    await dropdownMenu.locator("img[alt='cow-icon']").click();
+    await dropdownMenu
+      .getByRole("button", {
+        name: "Add a guest of A - Jane Smith who eats meat",
+      })
+      .click();
     await added;
     await reloadMeal(page, mealId);
     await expect
@@ -145,9 +149,11 @@ test.describe("Meal actions (real backend)", () => {
       await gotoMeal(page, mealId);
       await expect(dianaCell).toBeVisible({ timeout: 10000 });
       await expect(dianaCell).not.toHaveClass(/background-green/);
-      await expect(dianaRow.locator(".badge img[alt='cow-icon']")).toHaveCount(
-        1,
-      );
+      await expect(
+        dianaRow
+          .locator(".badge")
+          .getByRole("img", { name: "guest who eats meat" }),
+      ).toHaveCount(1);
       await expect(
         dianaRow.getByLabel("Toggle Late for C - Diana Prince"),
       ).toBeDisabled();
@@ -238,8 +244,9 @@ test.describe("Meal actions (real backend)", () => {
       async function addGuest() {
         await janeRow.locator(".dropdown-add").click();
         await janeRow
-          .locator(".dropdown-menu")
-          .locator("img[alt='cow-icon']")
+          .getByRole("button", {
+            name: "Add a guest of A - Jane Smith who eats meat",
+          })
           .click();
       }
 
@@ -430,7 +437,7 @@ test.describe("Meal actions (real backend)", () => {
     await expect(lateSwitch).toBeDisabled();
     await expect(closeButton).toBeDisabled();
     await expect(
-      page.getByRole("textbox", { name: "Set meal cost" }).first(),
+      page.getByRole("textbox", { name: "Set meal cost for Bob Johnson" }),
     ).toBeDisabled();
 
     await answer("Restore this dinner");

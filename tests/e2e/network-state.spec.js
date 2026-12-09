@@ -1,4 +1,4 @@
-const { test, expect } = require("../helpers/test");
+const { test, expect, httpFailurePattern } = require("../helpers/test");
 const { setupAuthenticatedPage } = require("../helpers/setup");
 
 // The browser tests decide whether the browser is online. The laptop's
@@ -63,5 +63,103 @@ test.describe("Network state in the browser tests", () => {
     await context.setOffline(false);
     await expect(page.locator("span.online")).toHaveText("ONLINE");
     expect(await page.evaluate(() => navigator.onLine)).toBe(true);
+  });
+
+  test.describe("live announcements while a dialog is open", () => {
+    test.use({ allowedConsoleErrors: httpFailurePattern });
+
+    test("announces ONLINE/OFFLINE and banners in a live region outside #root while a dialog is open", async ({
+      page,
+      context,
+    }) => {
+      await page.clock.install();
+      await setupAuthenticatedPage(page, context);
+      await page.route("**/.vite/manifest.json", (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            "index.html": {
+              file: "vite-assets/index-new-build.js",
+              isEntry: true,
+            },
+          }),
+        }),
+      );
+      await page.route("**/api/v1/events", (route) =>
+        route.request().method() === "POST"
+          ? route.fulfill({
+              status: 401,
+              contentType: "application/json",
+              body: JSON.stringify({ message: "Unauthorized" }),
+            })
+          : route.fallback(),
+      );
+
+      await page.goto("/calendar/all/2026-01-15/");
+      await expect(page.locator(".rbc-calendar")).toBeVisible({
+        timeout: 10000,
+      });
+
+      const liveRegion = page.getByRole("status");
+      await expect(liveRegion).toBeAttached();
+      expect(
+        await liveRegion.evaluate(
+          (el) => !window.document.getElementById("root").contains(el),
+        ),
+      ).toBe(true);
+      // Nothing is announced on a first load that starts online.
+      await expect(liveRegion).toHaveText("");
+
+      // Open a dialog so react-modal sets aria-hidden="true" on #root.
+      await page.getByRole("button", { name: "Event", exact: true }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await expect(page.locator("#root")).toHaveAttribute(
+        "aria-hidden",
+        "true",
+      );
+
+      // Offline, online, and offline again while the dialog is open.
+      // Each announcement clears after 5 seconds so stale words do not
+      // remain in the status region, and repeating the same state
+      // changes the region's text again.
+      await context.setOffline(true);
+      await expect(liveRegion).toHaveText("You are offline");
+      await page.clock.runFor(5000);
+      await expect(liveRegion).toHaveText("");
+
+      await context.setOffline(false);
+      await expect(liveRegion).toHaveText("Back online");
+      await page.clock.runFor(5000);
+      await expect(liveRegion).toHaveText("");
+
+      await context.setOffline(true);
+      await expect(liveRegion).toHaveText("You are offline");
+      await context.setOffline(false);
+      await expect(liveRegion).toHaveText("Back online");
+      await page.clock.runFor(5000);
+      await expect(liveRegion).toHaveText("");
+
+      // New-version banner appears while the dialog is open. The banner
+      // itself is inside #root (aria-hidden), while liveRegion stays
+      // exposed to screen readers outside #root, then clears after 5s.
+      await page.clock.runFor(5 * 60 * 1000 + 1000);
+      await expect(
+        page.locator('section[aria-label="New version"]'),
+      ).toBeVisible();
+      await expect(liveRegion).toHaveText("A new version is available.");
+      await page.clock.runFor(5000);
+      await expect(liveRegion).toHaveText("");
+
+      // Signed-out banner appears while the dialog is open, then clears
+      // from the status region after 5s so the banner is not read twice.
+      await page.getByRole("button", { name: "Create" }).click();
+      await expect(
+        page.locator('section[aria-label="Signed out"]'),
+      ).toBeVisible();
+      await expect(liveRegion).toHaveText("Heads up — you've been signed out.");
+      await page.clock.runFor(5000);
+      await expect(liveRegion).toHaveText("");
+    });
   });
 });

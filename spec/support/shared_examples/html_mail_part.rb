@@ -20,4 +20,9 @@ RSpec.shared_examples 'an HTML part that is one HTML document' do
   it 'parses as HTML5 with no errors' do
     expect(Nokogiri::HTML5(html_source, max_errors: 10).errors.map(&:to_s)).to eq([])
   end
+
+  it 'sets lang="en" on <html>' do
+    doc = Nokogiri::HTML5(html_source)
+    expect(doc.at_css('html')&.[]('lang')).to eq('en')
+  end
 end

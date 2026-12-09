@@ -3,6 +3,7 @@ import { observer } from "mobx-react-lite";
 import { matchPath, useLocation, useNavigate, useParams } from "react-router";
 import { useStore } from "../../helpers/store_context";
 import { mealDayLabel } from "../../helpers/helpers";
+import { usePageTitle } from "../../helpers/use_page_title";
 import { lazyRetry } from "../../helpers/lazy_retry";
 import { MEAL_HISTORY_PATH } from "../../routes";
 import dayjs from "dayjs";
@@ -163,6 +164,10 @@ const DateBox = observer(() => {
     return mealDayLabel(store.meal.date);
   }
 
+  const topDate = displayTopDate();
+  const dinnerTitle = topDate === "" ? "Dinner" : `Dinner ${topDate}`;
+  usePageTitle(historyOpen ? `Meal History - ${dinnerTitle}` : dinnerTitle, 1);
+
   // The word for the meal's state. A cancelled dinner says so even
   // after it is settled: that is why nobody was charged for it.
   function statusHeading() {
@@ -241,7 +246,7 @@ const DateBox = observer(() => {
         {historyOpen && (
           <Modal
             isOpen={true}
-            contentLabel="History Modal"
+            contentLabel="Meal History"
             onRequestClose={handleCloseModal}
             style={{
               content: {

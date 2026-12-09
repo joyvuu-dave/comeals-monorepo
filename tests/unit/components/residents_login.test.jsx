@@ -573,6 +573,9 @@ describe("ResidentsLogin", () => {
     renderLogin({ path: "/reset-password#token=tok-1" });
 
     expect(
+      screen.getByRole("dialog", { name: "Reset Password" }),
+    ).toBeInTheDocument();
+    expect(
       await screen.findByText("Reset Password for Jane Smith"),
     ).toBeInTheDocument();
   });

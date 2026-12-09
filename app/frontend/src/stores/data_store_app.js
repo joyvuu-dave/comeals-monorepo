@@ -15,6 +15,7 @@ import {
 import { communityId } from "../helpers/session";
 import { LONGEST_CRASH_WAIT_MS } from "../helpers/crash_reload_wait";
 import * as monthData from "./month_fetch";
+import toastStore from "./toast_store";
 
 export function appVolatile() {
   return {
@@ -141,7 +142,9 @@ export function appActions(self) {
         });
       });
 
-      self.setIsOnline(navigator.onLine);
+      // Set the starting state without announcing it, so a first load
+      // that starts online says nothing.
+      self.isOnline = !!navigator.onLine;
 
       self.scheduleMidnightRecompute();
 
@@ -190,7 +193,10 @@ export function appActions(self) {
       Cookie.remove("timezone", { path: "/" });
     },
     setIsOnline(val) {
-      self.isOnline = !!val;
+      const next = !!val;
+      if (next === self.isOnline) return;
+      self.isOnline = next;
+      toastStore.announce(next ? "Back online" : "You are offline");
     },
     // The idle timer reads these two: a move inside the app fixes
     // neither, so it loads the page again (back_to_today.tsx). Each

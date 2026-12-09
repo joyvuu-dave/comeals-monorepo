@@ -136,14 +136,14 @@ function monthNav() {
   return within(screen.getByRole("heading", { level: 1 }).parentElement);
 }
 
-// The open form (the calendar's modal, "Event Modal").
-function form() {
-  return within(screen.getByRole("dialog", { name: "Event Modal" }));
+// The open form (named by its visible heading).
+function form(name = "New Event") {
+  return within(screen.getByRole("dialog", { name }));
 }
 
-// The yes-or-no question on top of the form (ConfirmModal).
-function question() {
-  return within(screen.getByRole("dialog", { name: "Confirm" }));
+// The yes-or-no question on top of the form (named by its question).
+function question(name = "Discard your changes?") {
+  return within(screen.getByRole("dialog", { name }));
 }
 
 // `before` is the page the person was on before `path`, for a test that
@@ -264,6 +264,42 @@ describe("MainCalendar", () => {
     );
   });
 
+  it("sets document.title with the shown month when no modal is open", () => {
+    renderCalendar({ path: "/calendar/all/2026-01-15/" });
+    expect(document.title).toBe("January 2026 - Calendar - Comeals");
+  });
+
+  it("updates document.title when moving to another month", () => {
+    renderCalendar({ path: "/calendar/all/2026-01-15/" });
+    expect(document.title).toBe("January 2026 - Calendar - Comeals");
+
+    fireEvent.click(screen.getByRole("button", { name: "Goto Next Month" }));
+    expect(document.title).toBe("February 2026 - Calendar - Comeals");
+
+    fireEvent.click(screen.getByRole("button", { name: "Goto Last Month" }));
+    expect(document.title).toBe("January 2026 - Calendar - Comeals");
+  });
+
+  it.each([
+    ["guest-room-reservations/new", "New Guest Room Reservation"],
+    ["guest-room-reservations/edit/1", "Edit Guest Room Reservation"],
+    ["common-house-reservations/new", "New Common House Reservation"],
+    ["common-house-reservations/edit/1", "Edit Common House Reservation"],
+    ["events/new", "New Event"],
+    ["events/edit/70", "Edit Event"],
+    ["profile/edit", "Your Profile"],
+    ["rotations/show/10", "Rotation"],
+  ])(
+    "names the %s dialog after its visible heading (%s) and sets document.title with the month",
+    async (subpath, name) => {
+      const axios = (await import("axios")).default;
+      axios.get.mockImplementation(() => new Promise(() => {}));
+      renderCalendar({ path: `/calendar/all/2026-03-15/${subpath}` });
+      expect(screen.getByRole("dialog", { name })).toBeInTheDocument();
+      expect(document.title).toBe(`${name} - March 2026 - Calendar - Comeals`);
+    },
+  );
+
   it("the rotations path opens the rotation modal", async () => {
     const axios = (await import("axios")).default;
     axios.get.mockResolvedValue({
@@ -275,11 +311,20 @@ describe("MainCalendar", () => {
         residents: [{ id: 1, display_name: "Jane", signed_up: false }],
       },
     });
-    renderCalendar({ path: "/calendar/all/2026-01-15/rotations/show/10" });
-    expect(screen.getByText("Rotation")).toBeInTheDocument();
+    renderCalendar({ path: "/calendar/all/2026-03-15/rotations/show/10" });
+    expect(
+      screen.getByRole("dialog", { name: "Rotation" }),
+    ).toBeInTheDocument();
     expect(await screen.findByText("Kitchen cleaning")).toBeInTheDocument();
     // The title shows the place value, not the id from the URL.
-    expect(screen.getByText("Rotation 3")).toBeInTheDocument();
+    expect(
+      screen.getByRole("dialog", { name: "Rotation 3" }),
+    ).toBeInTheDocument();
+    await vitestWaitFor(() => {
+      expect(document.title).toBe(
+        "Rotation 3 - March 2026 - Calendar - Comeals",
+      );
+    });
   });
 
   it("renders the sidebar buttons", () => {
@@ -341,23 +386,32 @@ describe("MainCalendar", () => {
       );
     });
 
-    // The overlay closes on its own mousedown, not react-modal's
-    // click detection — a day-picker click never bubbles to the
-    // overlay (react-day-picker stops it), which stranded react-modal's
-    // internal flag and made the first outside click do nothing.
-    it("a mousedown on the overlay asks when the form is dirty", () => {
+    // The overlay closes only on a full press-and-release on the
+    // overlay itself, so a person who presses there by mistake can
+    // move inside the form before releasing to cancel (WCAG 2.5.2).
+    it("a press alone on the overlay does not close a clean or dirty form", () => {
+      renderCalendar({ path: "/calendar/all/2026-01-15/events/new" });
+      const overlay = document.querySelector(".ReactModal__Overlay");
+      fireEvent.mouseDown(overlay);
+
+      expect(screen.getByTestId("location")).toHaveTextContent("/events/new");
+    });
+
+    it("a full click on the overlay asks when the form is dirty", () => {
       dirtyEventForm();
       const overlay = document.querySelector(".ReactModal__Overlay");
       fireEvent.mouseDown(overlay);
+      fireEvent.mouseUp(overlay);
 
       expect(screen.getByText("Discard your changes?")).toBeInTheDocument();
       expect(screen.getByTestId("location")).toHaveTextContent("/events/new");
     });
 
-    it("a mousedown on the overlay closes a clean form at once", () => {
+    it("a full click on the overlay closes a clean form at once", () => {
       renderCalendar({ path: "/calendar/all/2026-01-15/events/new" });
       const overlay = document.querySelector(".ReactModal__Overlay");
       fireEvent.mouseDown(overlay);
+      fireEvent.mouseUp(overlay);
 
       expect(
         screen.queryByText("Discard your changes?"),
@@ -367,17 +421,82 @@ describe("MainCalendar", () => {
       );
     });
 
-    // A mousedown that starts inside the form and ends on the overlay
+    // A press on the overlay that is released inside the form cancels
+    // the dismissal.
+    it("a press on the overlay released inside the form does not close it", () => {
+      renderCalendar({ path: "/calendar/all/2026-01-15/events/new" });
+      const overlay = document.querySelector(".ReactModal__Overlay");
+      fireEvent.mouseDown(overlay);
+      fireEvent.mouseUp(screen.getByLabelText("Title"));
+
+      expect(screen.getByTestId("location")).toHaveTextContent("/events/new");
+    });
+
+    // A press that starts inside the form and ends on the overlay
     // (a text-selection drag) must not count as a close request.
-    it("a mousedown inside the form does not close it", () => {
+    it("a press inside the form released on the overlay does not close it", () => {
       dirtyEventForm();
+      const overlay = document.querySelector(".ReactModal__Overlay");
       fireEvent.mouseDown(screen.getByLabelText("Title"));
+      fireEvent.mouseUp(overlay);
 
       expect(
         screen.queryByText("Discard your changes?"),
       ).not.toBeInTheDocument();
       expect(screen.getByTestId("location")).toHaveTextContent("/events/new");
     });
+
+    it.each([
+      ["right", 2],
+      ["middle", 1],
+    ])(
+      "a %s-button click on the overlay does not close a clean form or ask on a dirty form",
+      (_name, button) => {
+        renderCalendar({
+          path: "/calendar/all/2026-01-15/events/new",
+        });
+        const overlay = document.querySelector(".ReactModal__Overlay");
+        fireEvent.mouseDown(overlay, { button });
+        fireEvent.mouseUp(overlay, { button });
+        expect(screen.getByTestId("location")).toHaveTextContent("/events/new");
+
+        fireEvent.change(screen.getByLabelText("Title"), {
+          target: { value: "Changed" },
+        });
+        fireEvent.mouseDown(overlay, { button });
+        fireEvent.mouseUp(overlay, { button });
+        expect(
+          screen.queryByText("Discard your changes?"),
+        ).not.toBeInTheDocument();
+        expect(screen.getByTestId("location")).toHaveTextContent("/events/new");
+      },
+    );
+
+    it.each([
+      ["main down then right up", 0, 2],
+      ["right down then main up", 2, 0],
+    ])(
+      "mixing mouse buttons on the overlay (%s) does not close a clean form or ask on a dirty form",
+      (_label, downButton, upButton) => {
+        renderCalendar({
+          path: "/calendar/all/2026-01-15/events/new",
+        });
+        const overlay = document.querySelector(".ReactModal__Overlay");
+        fireEvent.mouseDown(overlay, { button: downButton });
+        fireEvent.mouseUp(overlay, { button: upButton });
+        expect(screen.getByTestId("location")).toHaveTextContent("/events/new");
+
+        fireEvent.change(screen.getByLabelText("Title"), {
+          target: { value: "Changed" },
+        });
+        fireEvent.mouseDown(overlay, { button: downButton });
+        fireEvent.mouseUp(overlay, { button: upButton });
+        expect(
+          screen.queryByText("Discard your changes?"),
+        ).not.toBeInTheDocument();
+        expect(screen.getByTestId("location")).toHaveTextContent("/events/new");
+      },
+    );
 
     it("Escape on a dirty form also asks", () => {
       dirtyEventForm();
@@ -672,11 +791,18 @@ describe("MainCalendar", () => {
         );
         renderWithTimer("/calendar/all/2026-03-01/events/edit/70/");
         await act(async () => {});
-        fireEvent.click(form().getByRole("button", { name: "Delete" }));
+        fireEvent.click(
+          form("Edit Event").getByRole("button", { name: "Delete" }),
+        );
         const nowSpy = vi
           .spyOn(performance, "now")
           .mockReturnValue(performance.now() + 1000);
-        fireEvent.click(question().getByRole("button", { name: "Delete" }));
+        fireEvent.click(
+          question("Do you really want to delete this event?").getByRole(
+            "button",
+            { name: "Delete" },
+          ),
+        );
         nowSpy.mockRestore();
         await act(async () => {});
         expect(

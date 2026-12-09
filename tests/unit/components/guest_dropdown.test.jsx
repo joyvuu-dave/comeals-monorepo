@@ -47,10 +47,18 @@ describe("GuestDropdown", () => {
     const resident = makeResident();
     renderDropdown({ resident });
 
-    fireEvent.click(screen.getByAltText("cow-icon"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Add a guest of Jane Smith who eats meat",
+      }),
+    );
     expect(resident.addGuest).toHaveBeenCalledWith({ vegetarian: false });
 
-    fireEvent.click(screen.getByAltText("carrot-icon"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Add a vegetarian guest of Jane Smith",
+      }),
+    );
     expect(resident.addGuest).toHaveBeenCalledWith({ vegetarian: true });
   });
 
@@ -89,8 +97,16 @@ describe("GuestDropdown", () => {
       );
       const label = JSON.stringify(blocked);
       expect(container.firstChild, label).not.toHaveClass("active");
-      fireEvent.click(screen.getByAltText("cow-icon"));
-      fireEvent.click(screen.getByAltText("carrot-icon"));
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Add a guest of Jane Smith who eats meat",
+        }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Add a vegetarian guest of Jane Smith",
+        }),
+      );
       expect(resident.addGuest, label).not.toHaveBeenCalled();
 
       rerender(
@@ -127,8 +143,16 @@ describe("GuestDropdown", () => {
 
     fireEvent.click(button);
     expect(container.firstChild).not.toHaveClass("active");
-    fireEvent.click(screen.getByAltText("cow-icon"));
-    fireEvent.click(screen.getByAltText("carrot-icon"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Add a guest of Jane Smith who eats meat",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Add a vegetarian guest of Jane Smith",
+      }),
+    );
     expect(resident.addGuest).not.toHaveBeenCalled();
     expect(button).toBeEnabled();
     expect(button).toHaveAttribute("aria-disabled", "true");
@@ -146,7 +170,11 @@ describe("GuestDropdown", () => {
     const dropdown = container.firstChild;
     fireEvent.click(screen.getByLabelText("Add Guest of Jane Smith"));
 
-    fireEvent.mouseDown(screen.getByAltText("cow-icon"));
+    fireEvent.mouseDown(
+      screen.getByRole("button", {
+        name: "Add a guest of Jane Smith who eats meat",
+      }),
+    );
     expect(dropdown).toHaveClass("active");
   });
 
@@ -169,8 +197,8 @@ describe("GuestDropdown", () => {
       expect(toggle).toHaveAttribute("aria-expanded", "false");
     });
 
-    it("names each menu item for a screen reader", () => {
-      renderDropdown();
+    it("names each menu item for a screen reader and marks its icon decorative", () => {
+      const { container } = renderDropdown();
       expect(
         screen.getByRole("button", {
           name: "Add a guest of Jane Smith who eats meat",
@@ -181,6 +209,11 @@ describe("GuestDropdown", () => {
           name: "Add a vegetarian guest of Jane Smith",
         }),
       ).toBeInTheDocument();
+      const images = [...container.querySelectorAll(".dropdown-menu img")];
+      expect(images).toHaveLength(2);
+      for (const img of images) {
+        expect(img).toHaveAttribute("alt", "");
+      }
     });
 
     it("Escape closes the menu and puts the focus on + Guest", () => {

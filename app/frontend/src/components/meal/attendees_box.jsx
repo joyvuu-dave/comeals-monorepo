@@ -59,6 +59,18 @@ function onSignUpList(resident) {
   );
 }
 
+// Alt text that combines with the count in the badge so a screen reader
+// reads a phrase ("1 vegetarian guest", "2 vegetarian guests",
+// "1 guest who eats meat", "2 guests who eat meat"). The leading space
+// separates the digit from the words in the cell's accessible name
+// without adding horizontal layout space inside the badge.
+function guestBadgeAlt(count, vegetarian) {
+  if (vegetarian) {
+    return count === 1 ? " vegetarian guest" : " vegetarian guests";
+  }
+  return count === 1 ? " guest who eats meat" : " guests who eat meat";
+}
+
 // Exported for its own test: the dead-node case below cannot be
 // staged through the table, whose rows unmount with their nodes.
 export const AttendeeComponent = observer(({ resident }) => {
@@ -132,13 +144,21 @@ export const AttendeeComponent = observer(({ resident }) => {
         {vegGuestsCount > 0 && (
           <span className="badge badge-info mar-r-sm">
             {vegGuestsCount}
-            <img src={Carrot} style={styles.icon} alt="carrot-icon" />
+            <img
+              src={Carrot}
+              style={styles.icon}
+              alt={guestBadgeAlt(vegGuestsCount, true)}
+            />
           </span>
         )}
         {meatGuestsCount > 0 && (
           <span className="badge badge-info">
             {meatGuestsCount}
-            <img src={Cow} style={styles.icon} alt="cow-icon" />
+            <img
+              src={Cow}
+              style={styles.icon}
+              alt={guestBadgeAlt(meatGuestsCount, false)}
+            />
           </span>
         )}
       </td>

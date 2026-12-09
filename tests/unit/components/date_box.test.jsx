@@ -192,7 +192,9 @@ describe("DateBox", () => {
 
   it("opens the history modal for the meal on the history path", async () => {
     renderBox(makeStore(), "/meals/42/edit/history/");
-    expect(screen.getByLabelText("History Modal")).toBeInTheDocument();
+    expect(
+      screen.getByRole("dialog", { name: "Meal History" }),
+    ).toBeInTheDocument();
     expect(await screen.findByText("History of meal 42")).toBeInTheDocument();
   });
 
@@ -277,6 +279,9 @@ describe("DateBox", () => {
 
   it("Escape closes the history modal back to the meal", () => {
     renderBox(makeStore(), "/meals/42/edit/history/");
+    expect(document.title).toBe(
+      "Meal History - Dinner Thu, Jan 15th - Comeals",
+    );
     fireEvent.keyDown(screen.getByRole("dialog"), {
       key: "Escape",
       keyCode: 27,
@@ -284,6 +289,14 @@ describe("DateBox", () => {
     expect(screen.getByTestId("location")).toHaveTextContent(
       /^\/meals\/42\/edit$/,
     );
+    expect(document.title).toBe("Dinner Thu, Jan 15th - Comeals");
+  });
+
+  it("sets document.title to Dinner - Comeals before a meal date loads", () => {
+    const store = makeStore();
+    store.meal = null;
+    renderBox(store);
+    expect(document.title).toBe("Dinner - Comeals");
   });
 
   it("loads nothing while the store has no meal", () => {

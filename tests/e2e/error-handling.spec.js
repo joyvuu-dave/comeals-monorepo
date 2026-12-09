@@ -642,9 +642,9 @@ test.describe("Error Handling & Edge Cases", () => {
         });
 
         await page.goto("/meals/42/edit/");
-        const cost = page
-          .getByRole("textbox", { name: "Set meal cost" })
-          .first();
+        const cost = page.getByRole("textbox", {
+          name: "Set meal cost for Jane Smith",
+        });
         await expect(cost).toHaveValue("25.50", { timeout: 10000 });
         const sent = page.waitForRequest(
           (r) =>
@@ -789,7 +789,11 @@ test.describe("Error Handling & Edge Cases", () => {
           .getByRole("cell", { name: "A - Jane Smith", exact: true })
           .locator("xpath=ancestor::tr");
         await janeRow.locator(".dropdown-add").click();
-        await janeRow.locator(".dropdown-menu img[alt='cow-icon']").click();
+        await janeRow
+          .getByRole("button", {
+            name: "Add a guest of A - Jane Smith who eats meat",
+          })
+          .click();
         await expect(messages(page).first()).toHaveText(
           `Jane Smith: ${MAYBE_SAVED}`,
         );
@@ -1305,7 +1309,9 @@ test.describe("Error Handling & Edge Cases", () => {
       const server = await setupAuthenticatedPage(page, context);
 
       await page.goto("/meals/42/edit/");
-      const cost = page.getByRole("textbox", { name: "Set meal cost" }).first();
+      const cost = page.getByRole("textbox", {
+        name: "Set meal cost for Jane Smith",
+      });
       await expect(cost).toHaveValue("25.50", { timeout: 10000 });
 
       // The other page's save.

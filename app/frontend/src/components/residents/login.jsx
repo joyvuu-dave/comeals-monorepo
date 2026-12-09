@@ -265,7 +265,7 @@ const ResidentsLogin = observer(({ page = "login" }) => {
       </div>
       <Modal
         isOpen={modalOpen}
-        contentLabel="Login Modal"
+        contentLabel="Reset Password"
         onRequestClose={handleCloseModal}
         // The form disables its field and Submit while its request is
         // out, which in Chrome moves focus to <body>, where Escape

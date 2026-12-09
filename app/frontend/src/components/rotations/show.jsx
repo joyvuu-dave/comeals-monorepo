@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
 import handleAxiosError from "../../helpers/handle_axios_error";
+import { usePageTitle } from "../../helpers/use_page_title";
 
 const styles = {
   main: {
@@ -29,7 +30,7 @@ const NOTHING_YET = {
 // the calendar bar shows. It comes back with the fetch, so the title
 // reads "Rotation" alone until then. Showing `id` instead was a bug:
 // the bar said "Rotation 104" and the modal said "Rotation 886".
-function RotationsShow({ id }) {
+function RotationsShow({ id, titleId, monthTitle }) {
   // Everything the modal shows, with the id it belongs to. The calendar
   // renders this modal without a key, so a new id in the URL gives this
   // same component a new id, and nothing of the old id may show for it.
@@ -42,6 +43,11 @@ function RotationsShow({ id }) {
     setShown({ id: id, ...NOTHING_YET });
   }
   const { placeValue, residents, description, loaded, errored } = shown;
+  const calendarSuffix = monthTitle ? `${monthTitle} - Calendar` : "Calendar";
+  usePageTitle(
+    placeValue === null ? null : `Rotation ${placeValue} - ${calendarSuffix}`,
+    2,
+  );
 
   useEffect(
     function () {
@@ -88,7 +94,9 @@ function RotationsShow({ id }) {
     >
       <div className="flex center">
         <u className="cell">
-          <h1>{placeValue === null ? "Rotation" : `Rotation ${placeValue}`}</h1>
+          <h1 id={titleId}>
+            {placeValue === null ? "Rotation" : `Rotation ${placeValue}`}
+          </h1>
         </u>
       </div>
       <br />
@@ -116,10 +124,12 @@ function RotationsShow({ id }) {
               // contain li elements, so <s><li>…</li></s> is invalid.
               <li key={resident.id} className="text-muted">
                 <s>{resident.display_name}</s>
+                <span className="visually-hidden">, signed up</span>
               </li>
             ) : (
               <li key={resident.id} className="text-bold text-italic">
                 {resident.display_name}
+                <span className="visually-hidden">, not signed up</span>
               </li>
             ),
           )}

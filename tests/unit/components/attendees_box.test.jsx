@@ -486,7 +486,9 @@ describe("AttendeesBox", () => {
       const add = screen.getByLabelText("Add Guest of Rita Retired");
       fireEvent.click(add);
       fireEvent.click(
-        within(add.closest(".dropdown")).getByAltText("cow-icon"),
+        screen.getByRole("button", {
+          name: "Add a guest of Rita Retired who eats meat",
+        }),
       );
       await act(async () => {});
 
@@ -541,11 +543,14 @@ describe("AttendeesBox", () => {
       screen.getByLabelText("Toggle Veg for Bob Johnson"),
     ).not.toBeChecked();
 
-    // Jane's one meat guest: a cow badge in her row.
+    // Jane's one meat guest: a badge in her row reading "1 guest who eats meat".
     const janeRow = screen
       .getByRole("cell", { name: "Jane Smith" })
       .closest("tr");
-    expect(janeRow.querySelector('img[alt="cow-icon"]')).toBeInTheDocument();
+    expect(
+      within(janeRow).getByRole("cell", { name: "1 guest who eats meat" }),
+    ).toBeInTheDocument();
+    expect(janeRow.querySelector(".badge img")).toBeInTheDocument();
     const bobRow = screen
       .getByRole("cell", { name: "Bob Johnson" })
       .closest("tr");
@@ -748,7 +753,97 @@ describe("AttendeesBox", () => {
     const bobRow = screen
       .getByRole("cell", { name: "Bob Johnson" })
       .closest("tr");
-    expect(bobRow.querySelector('img[alt="carrot-icon"]')).toBeInTheDocument();
+    expect(
+      within(bobRow).getByRole("cell", { name: "1 vegetarian guest" }),
+    ).toBeInTheDocument();
+    expect(bobRow.querySelector(".badge img")).toBeInTheDocument();
+  });
+
+  it("uses plural guest badge alt text and renders no text space between badges", () => {
+    renderBox(
+      createDataStore({
+        residents: [
+          { id: 1, meal_id: 1, name: "Jane Smith" },
+          { id: 2, meal_id: 1, name: "Bob Johnson" },
+          { id: 3, meal_id: 1, name: "Alice Williams" },
+        ],
+        guests: [
+          {
+            id: 101,
+            meal_id: 1,
+            resident_id: 1,
+            vegetarian: true,
+            created_at: Date.now(),
+          },
+          {
+            id: 102,
+            meal_id: 1,
+            resident_id: 1,
+            vegetarian: true,
+            created_at: Date.now(),
+          },
+          {
+            id: 103,
+            meal_id: 1,
+            resident_id: 2,
+            vegetarian: false,
+            created_at: Date.now(),
+          },
+          {
+            id: 104,
+            meal_id: 1,
+            resident_id: 2,
+            vegetarian: false,
+            created_at: Date.now(),
+          },
+          {
+            id: 105,
+            meal_id: 1,
+            resident_id: 3,
+            vegetarian: true,
+            created_at: Date.now(),
+          },
+          {
+            id: 106,
+            meal_id: 1,
+            resident_id: 3,
+            vegetarian: false,
+            created_at: Date.now(),
+          },
+          {
+            id: 107,
+            meal_id: 1,
+            resident_id: 3,
+            vegetarian: false,
+            created_at: Date.now(),
+          },
+        ],
+      }),
+    );
+    const janeRow = screen
+      .getByRole("cell", { name: "Jane Smith" })
+      .closest("tr");
+    expect(
+      within(janeRow).getByRole("cell", { name: "2 vegetarian guests" }),
+    ).toBeInTheDocument();
+
+    const bobRow = screen
+      .getByRole("cell", { name: "Bob Johnson" })
+      .closest("tr");
+    expect(
+      within(bobRow).getByRole("cell", { name: "2 guests who eat meat" }),
+    ).toBeInTheDocument();
+
+    const aliceRow = screen
+      .getByRole("cell", { name: "Alice Williams" })
+      .closest("tr");
+    const badgeCell = aliceRow.children[1];
+    expect(badgeCell.querySelectorAll(".badge img")).toHaveLength(2);
+    // No whitespace node sits between the two inline-block badges, so
+    // the horizontal gap stays equal to mar-r-sm. Real browsers still
+    // separate adjacent inline-block spans in the cell's accessible name
+    // (checked in tests/e2e/meal.spec.js).
+    expect(badgeCell.childNodes).toHaveLength(2);
   });
 
   // A switch shows what is saved, and a tap turns it to the other
@@ -860,7 +955,11 @@ describe("AttendeesBox", () => {
       expect(janeMenu).not.toHaveClass("active");
       expect(janeAdd.closest("button")).toBeDisabled();
 
-      fireEvent.click(within(janeMenu).getByAltText("cow-icon"));
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Add a guest of Jane Smith who eats meat",
+        }),
+      );
       await act(async () => {});
       expect(axios).toHaveBeenCalledTimes(1);
       expect(store.guests.size).toBe(0);
@@ -886,11 +985,19 @@ describe("AttendeesBox", () => {
       const janeMenu = janeAdd.closest(".dropdown");
 
       fireEvent.click(janeAdd);
-      fireEvent.click(within(janeMenu).getByAltText("cow-icon"));
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Add a guest of Jane Smith who eats meat",
+        }),
+      );
       expect(store.meal.extras).toBe(2);
       fireEvent.click(janeAdd);
       expect(janeMenu).not.toHaveClass("active");
-      fireEvent.click(within(janeMenu).getByAltText("cow-icon"));
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Add a guest of Jane Smith who eats meat",
+        }),
+      );
       expect(axios).toHaveBeenCalledTimes(1);
       expect(janeAdd).toBeEnabled();
 
@@ -940,7 +1047,9 @@ describe("AttendeesBox", () => {
 
       fireEvent.click(janeAdd);
       fireEvent.click(
-        within(janeAdd.closest(".dropdown")).getByAltText("cow-icon"),
+        screen.getByRole("button", {
+          name: "Add a guest of Jane Smith who eats meat",
+        }),
       );
 
       expect(store.meal.extras).toBe(1);

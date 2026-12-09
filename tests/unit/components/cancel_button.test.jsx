@@ -56,6 +56,12 @@ describe("CancelButton", () => {
     fireEvent.click(screen.getByRole("button", { name: "No" }));
     expect(question()).not.toBeInTheDocument();
     expect(store.setCancelled).not.toHaveBeenCalled();
+    expect(cancelButton()).toHaveFocus();
+
+    fireEvent.click(cancelButton());
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(question()).not.toBeInTheDocument();
+    expect(cancelButton()).toHaveFocus();
 
     fireEvent.click(cancelButton());
     fireEvent.click(screen.getByRole("button", { name: "Yes" }));

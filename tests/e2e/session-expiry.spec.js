@@ -44,7 +44,9 @@ test.describe("Session Expiry", () => {
     await page.goto("/calendar/all/2026-01-15/");
 
     // Session-expired banner should appear
-    const banner = page.locator("text=Heads up — you've been signed out");
+    const banner = page
+      .getByRole("region", { name: "Signed out" })
+      .getByText("Heads up — you've been signed out");
     await expect(banner).toBeVisible({ timeout: 10000 });
 
     // "Log in" button should be present
@@ -255,7 +257,9 @@ test.describe("Session Expiry", () => {
 
     // Session-expired banner should appear
     await expect(
-      page.locator("text=Heads up — you've been signed out"),
+      page
+        .getByRole("region", { name: "Signed out" })
+        .getByText("Heads up — you've been signed out"),
     ).toBeVisible({ timeout: 10000 });
   });
 });

@@ -117,14 +117,14 @@ function GuestDropdown({ resident, canAdd, frozen, addWaiting }) {
           aria-label={`Add a guest of ${resident.name} who eats meat`}
           onClick={() => addGuest(false)}
         >
-          <img src={Cow} className="pointer" alt="cow-icon" />
+          <img src={Cow} className="pointer" alt="" />
         </button>
         <button
           type="button"
           aria-label={`Add a vegetarian guest of ${resident.name}`}
           onClick={() => addGuest(true)}
         >
-          <img src={Carrot} className="pointer" alt="carrot-icon" />
+          <img src={Carrot} className="pointer" alt="" />
         </button>
       </div>
     </div>

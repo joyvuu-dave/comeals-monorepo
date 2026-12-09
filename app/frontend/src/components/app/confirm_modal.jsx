@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import Modal from "react-modal";
 
 Modal.setAppElement("#root");
@@ -23,12 +23,14 @@ function ConfirmModal({
   armMs = 0,
 }) {
   const openedAtRef = useRef(0);
+  const messageId = useId();
 
-  // Who had focus when the dialog opened — restored on close so a
-  // keyboard user lands back where they were (react-modal's own
+  // Who had focus when the dialog opened. On close, focus returns there
+  // so a keyboard user is back where they were (react-modal's own
   // focus return is coupled to shouldFocusAfterRender, which is off
-  // below). Restoring to an element the close just unmounted is a
-  // harmless no-op.
+  // below). If that element is gone, disabled, or document.body when
+  // the dialog closes, focus goes to a dialog still open underneath so
+  // Escape still reaches it (#148).
   const restoreFocusRef = useRef(null);
 
   useEffect(
@@ -43,17 +45,27 @@ function ConfirmModal({
         const opener = restoreFocusRef.current;
         restoreFocusRef.current = null;
         opener.focus();
-        // A button that is disabled by now cannot take focus back: a
-        // calendar form's Delete, once confirmed, is disabled while its
-        // request is out. Focus then goes to the dialog the button is
-        // in, so Escape still reaches that dialog (#148). Outside a
-        // dialog, focus stays where the browser put it.
-        if (document.activeElement !== opener) {
-          opener.closest('[role="dialog"]')?.focus();
+        // An opener that was removed, is disabled (such as a confirmed
+        // Delete button), or is document.body cannot take focus back.
+        // Put focus on the opener's dialog, or on the last other dialog
+        // still open underneath, so Escape still reaches it (#148).
+        // Skip this confirm dialog if it is still in the document while
+        // closing. Outside a dialog, focus stays where the browser put
+        // it.
+        if (document.activeElement !== opener || opener === document.body) {
+          const fallbackDialog =
+            (opener.isConnected && opener.closest('[role="dialog"]')) ||
+            [...document.querySelectorAll('[role="dialog"]')]
+              .filter(
+                (dialog) =>
+                  dialog.getAttribute("aria-labelledby") !== messageId,
+              )
+              .at(-1);
+          fallbackDialog?.focus();
         }
       }
     },
-    [isOpen],
+    [isOpen, messageId],
   );
 
   function handleConfirmClick() {
@@ -70,7 +82,8 @@ function ConfirmModal({
       // Enter is a no. The button mounts only when the dialog opens,
       // so autoFocus fires on every open.
       shouldFocusAfterRender={false}
-      contentLabel="Confirm"
+      aria={{ labelledby: messageId }}
+      data={{ confirm: "true" }}
       style={{
         overlay: { zIndex: 10001 },
         content: {
@@ -82,17 +95,28 @@ function ConfirmModal({
           transform: "translate(-50%, -50%)",
           // 24rem, but never wider than the screen minus a margin —
           // 24rem alone is 384px, wider than the smallest phones.
+          // Cap height against the overlay (100%, not 100vh) so
+          // react-modal's overflow: auto scrolls when a short window or
+          // enlarged text makes the question taller than the visible
+          // screen (#332). In iPhone Safari, 100vh is the toolbar-hidden
+          // height, while the fixed inset: 0 overlay matches the visible
+          // height.
           maxWidth: "min(24rem, calc(100vw - 2rem))",
+          maxHeight: "calc(100% - 1rem)",
           padding: "1.5rem",
         },
       }}
     >
-      <p style={{ marginTop: 0, marginBottom: "1.5rem", fontSize: "1rem" }}>
+      <p
+        id={messageId}
+        style={{ marginTop: 0, marginBottom: "1.5rem", fontSize: "1rem" }}
+      >
         {message}
       </p>
       <div
         style={{
           display: "flex",
+          flexWrap: "wrap",
           gap: "0.75rem",
           justifyContent: "flex-end",
         }}

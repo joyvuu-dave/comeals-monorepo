@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { observer } from "mobx-react-lite";
 import { useStore } from "../../helpers/store_context";
 import ConfirmBar from "../confirm_bar";
@@ -36,6 +36,7 @@ const CancelButton = observer(() => {
   const store = useStore() as CancelStore;
   // null when no question is open.
   const [asking, setAsking] = useState<Asking | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const meal = store.meal;
   const shown = !!meal && meal.date !== null && !meal.reconciled;
   const cancel = shown && !meal.cancelled;
@@ -75,6 +76,7 @@ const CancelButton = observer(() => {
   return (
     <>
       <button
+        ref={buttonRef}
         type="button"
         className="button-link text-secondary"
         onClick={() => setAsking({ mealId: meal.id, cancel })}
@@ -101,6 +103,7 @@ const CancelButton = observer(() => {
             store.setCancelled(meal.id, cancel);
           }}
           onDismiss={() => setAsking(null)}
+          returnFocusTo={buttonRef}
         />
       )}
     </>

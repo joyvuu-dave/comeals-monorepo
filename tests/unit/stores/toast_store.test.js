@@ -531,6 +531,97 @@ describe("toastStore", () => {
     });
   });
 
+  describe("announce and politeAnnouncement", () => {
+    it("is null before anything is announced or shown", () => {
+      expect(toastStore.politeAnnouncement).toBeNull();
+    });
+
+    it("puts words in politeAnnouncement without adding a toast box", () => {
+      toastStore.announce("Offline");
+
+      expect(toastStore.toasts).toEqual([]);
+      expect(toastStore.politeAnnouncement?.message).toBe("Offline");
+    });
+
+    it("gives a new id when the same words are announced again", () => {
+      toastStore.announce("Offline");
+      const firstId = toastStore.politeAnnouncement?.id;
+
+      toastStore.announce("Offline");
+
+      expect(toastStore.politeAnnouncement?.id).not.toBe(firstId);
+    });
+
+    it("replaces an earlier non-error message and is replaced by a newer non-error message", () => {
+      toastStore.show("Saved.", "success");
+      expect(toastStore.politeAnnouncement?.message).toBe("Saved.");
+
+      toastStore.announce("Offline");
+      expect(toastStore.politeAnnouncement?.message).toBe("Offline");
+
+      toastStore.show("Cooks saved.", "info");
+      expect(toastStore.politeAnnouncement?.message).toBe("Cooks saved.");
+    });
+
+    it("keeps an announcement when an error toast arrives after it", () => {
+      toastStore.announce("Offline");
+
+      toastStore.show("It failed.", "error");
+
+      expect(toastStore.politeAnnouncement?.message).toBe("Offline");
+    });
+
+    it("is cleared by clearAll", () => {
+      toastStore.announce("Offline");
+
+      toastStore.clearAll();
+
+      expect(toastStore.politeAnnouncement).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("clears announced words after 5000 ms, the same time as polite toasts", () => {
+      toastStore.announce("Offline");
+
+      vi.advanceTimersByTime(4999);
+      expect(toastStore.politeAnnouncement?.message).toBe("Offline");
+
+      vi.advanceTimersByTime(1);
+      expect(toastStore.politeAnnouncement).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("clears announced words after 5000 ms even while a dialog is open", () => {
+      toastStore.setDialogOpen(true);
+      try {
+        toastStore.announce("Offline");
+        vi.advanceTimersByTime(4999);
+        expect(toastStore.politeAnnouncement?.message).toBe("Offline");
+
+        vi.advanceTimersByTime(1);
+        expect(toastStore.politeAnnouncement).toBeNull();
+      } finally {
+        toastStore.setDialogOpen(false);
+      }
+    });
+
+    it("restarts the timer when replaced by another announcement and stops it when replaced by a polite toast", () => {
+      toastStore.announce("Offline");
+      vi.advanceTimersByTime(4000);
+      toastStore.announce("Online");
+
+      vi.advanceTimersByTime(4999);
+      expect(toastStore.politeAnnouncement?.message).toBe("Online");
+      vi.advanceTimersByTime(1);
+      expect(toastStore.politeAnnouncement).toBeNull();
+
+      toastStore.announce("Offline");
+      toastStore.show("Saved.", "info");
+      expect(vi.getTimerCount()).toBe(1);
+      expect(toastStore.politeAnnouncement?.message).toBe("Saved.");
+    });
+  });
+
   it("clearAll removes every message and stops every timer", () => {
     ["A", "B", "C", "D"].forEach((name) =>
       toastStore.show(`Error ${name}`, "error"),

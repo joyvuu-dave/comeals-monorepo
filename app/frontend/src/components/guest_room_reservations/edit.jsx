@@ -24,7 +24,7 @@ import useDeleteFlow from "../modal_form/use_delete_flow";
 // can't accidentally PATCH with placeholder/empty field values in the
 // brief window before the fetch returns.
 const GuestRoomReservationsEdit = observer(
-  ({ eventId, handleCloseModal, setDirty, setErrorShown }) => {
+  ({ eventId, handleCloseModal, setDirty, setErrorShown, titleId }) => {
     const store = useStore();
 
     const [loaded, setLoaded] = useState(false);
@@ -151,6 +151,7 @@ const GuestRoomReservationsEdit = observer(
       <div>
         <ModalFormHeader
           title="Edit Guest Room Reservation"
+          titleId={titleId}
           onClose={handleCloseModal}
         />
         <FormMessages

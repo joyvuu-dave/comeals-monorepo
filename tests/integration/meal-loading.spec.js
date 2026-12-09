@@ -67,13 +67,15 @@ test.describe("Meal loading (real backend)", () => {
     await expect(aliceCell).toHaveClass(/background-green/);
 
     // Bill: Jane cooked, $50.00
-    const costInput = page.locator('[aria-label="Set meal cost"]').first();
+    const costInput = page.getByRole("textbox", {
+      name: "Set meal cost for Jane Smith",
+    });
     await expect(costInput).toHaveValue("50.00");
 
     // Jane has 1 vegetarian guest (carrot icon)
     const janeRow = janeCell.locator("xpath=ancestor::tr");
     await expect(
-      janeRow.locator('.badge img[alt="carrot-icon"]'),
+      janeRow.locator(".badge").getByRole("img", { name: "vegetarian guest" }),
     ).toBeVisible();
   });
 
@@ -105,7 +107,9 @@ test.describe("Meal loading (real backend)", () => {
     await expect(bobCell).toHaveClass(/background-green/);
 
     // Bill: Bob cooked, $35.50
-    const costInput = page.locator('[aria-label="Set meal cost"]').first();
+    const costInput = page.getByRole("textbox", {
+      name: "Set meal cost for Bob Johnson",
+    });
     await expect(costInput).toHaveValue("35.50");
   });
 

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, fireEvent } from "@testing-library/react";
 import VersionBanner from "../../../app/frontend/src/components/app/version_banner.jsx";
+import ToastContainer from "../../../app/frontend/src/components/app/toast_container.jsx";
+import toastStore from "../../../app/frontend/src/stores/toast_store";
 import { StoreContext } from "../../../app/frontend/src/helpers/store_context.jsx";
 import { fakeLocation } from "../helpers/fake_location.js";
 
@@ -74,11 +76,13 @@ describe("VersionBanner", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    toastStore.clearAll();
     script = addEntryScript("/vite-assets/index-OLD.js");
   });
 
   afterEach(() => {
     script.remove();
+    toastStore.clearAll();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -287,6 +291,56 @@ describe("VersionBanner", () => {
       expect(location.reload).not.toHaveBeenCalled();
     } finally {
       restore();
+    }
+  });
+
+  it("announces the new version in a live region outside #root, keeping its named section", async () => {
+    mockManifest("vite-assets/index-NEW.js");
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.appendChild(root);
+    const store = {
+      finishBillsSaves: vi.fn(() => Promise.resolve(true)),
+      markNewVersionAvailable: vi.fn(),
+    };
+    const announceSpy = vi.spyOn(toastStore, "announce");
+    try {
+      const { rerender } = render(
+        <StoreContext.Provider value={store}>
+          <ToastContainer />
+          <VersionBanner />
+        </StoreContext.Provider>,
+        { container: root },
+      );
+
+      const status = screen.getByRole("status");
+      expect(root.contains(status)).toBe(false);
+      expect(status).toBeEmptyDOMElement();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POLL_INTERVAL + 1000);
+      });
+
+      expect(status).toHaveTextContent("A new version is available.");
+      expect(announceSpy).toHaveBeenCalledTimes(1);
+      const firstId = toastStore.politeAnnouncement.id;
+
+      // Re-rendering while the banner is still shown must not announce
+      // again.
+      rerender(
+        <StoreContext.Provider value={store}>
+          <ToastContainer />
+          <VersionBanner />
+        </StoreContext.Provider>,
+      );
+      expect(announceSpy).toHaveBeenCalledTimes(1);
+      expect(toastStore.politeAnnouncement.id).toBe(firstId);
+
+      const banner = screen.getByRole("region", { name: "New version" });
+      expect(banner).not.toHaveAttribute("aria-live");
+    } finally {
+      announceSpy.mockRestore();
+      root.remove();
     }
   });
 });

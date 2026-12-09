@@ -17,6 +17,11 @@ const SHOWN_FOR_MS: Record<Exclude<ToastType, "error">, number> = {
   info: 5000,
 };
 
+// How long standalone polite announcements stay in the hidden status
+// region before clearing, matching polite toasts so old words do not
+// stay in the accessibility tree and later repeats change the text.
+const ANNOUNCED_FOR_MS = SHOWN_FOR_MS.info;
+
 // How many messages show at once. Past this, a line under the stack
 // says how many more there are, and shows them when tapped.
 export const MOST_SHOWN = 3;
@@ -62,17 +67,26 @@ class ToastStore {
   // The id of the newest message that is not an error (see
   // newestNotError).
   private newestNotErrorId: number | null = null;
+  // Status words announced through the polite live region without
+  // showing a visible toast box (banners, ONLINE/OFFLINE changes).
+  private announcement: { id: number; message: string } | null = null;
   private nextId = 0;
   private timers = new Map<number, ReturnType<typeof setTimeout>>();
+  private announcementTimer: ReturnType<typeof setTimeout> | undefined =
+    undefined;
   // True while a dialog is open (see setDialogOpen).
   private dialogOpen = false;
 
   constructor() {
-    makeAutoObservable<ToastStore, "nextId" | "timers" | "dialogOpen">(this, {
+    makeAutoObservable<
+      ToastStore,
+      "nextId" | "timers" | "announcementTimer" | "dialogOpen"
+    >(this, {
       // Shallow: a message is never changed in place, only replaced.
       toasts: observableShallow,
       nextId: false,
       timers: false,
+      announcementTimer: false,
       // Nothing on screen reads it. It only says whether timers run.
       dialogOpen: false,
     });
@@ -99,6 +113,25 @@ class ToastStore {
     );
   }
 
+  // What the polite live region holds right now: either a standalone
+  // announcement or the newest message that is not an error.
+  get politeAnnouncement(): { id: number; message: string } | null {
+    return this.announcement ?? this.newestNotError;
+  }
+
+  // Put words into the polite live region without adding a visible
+  // message to the stack. Clears after ANNOUNCED_FOR_MS even while a
+  // dialog is open, because a screen reader hears it at once.
+  announce(message: string) {
+    this.stopAnnouncementTimer();
+    this.newestNotErrorId = null;
+    this.announcement = { id: ++this.nextId, message };
+    this.announcementTimer = setTimeout(
+      () => this.clearAnnouncement(),
+      ANNOUNCED_FOR_MS,
+    );
+  }
+
   // Show a message on top of the stack, and hand back its id.
   show(message: string, type: ToastType): number {
     const same = this.toasts.find((toast) => toast.message === message);
@@ -112,7 +145,11 @@ class ToastStore {
     // stack the person opened with the "more" line stays open.
     if (same) this.stopTimer(same.id);
     this.toasts = [toast, ...this.toasts.filter((t) => t !== same)];
-    if (toast.type !== "error") this.newestNotErrorId = toast.id;
+    if (toast.type !== "error") {
+      this.newestNotErrorId = toast.id;
+      this.stopAnnouncementTimer();
+      this.announcement = null;
+    }
     this.dropOldestThatAreNotErrors();
     this.startTimer(toast);
     return toast.id;
@@ -162,6 +199,9 @@ class ToastStore {
   // with no messages: the store is one object for the whole app.
   clearAll() {
     this.removeWhere(() => true);
+    this.newestNotErrorId = null;
+    this.stopAnnouncementTimer();
+    this.announcement = null;
   }
 
   private removeWhere(gone: (toast: Toast) => boolean) {
@@ -197,6 +237,16 @@ class ToastStore {
       toast.id,
       setTimeout(() => this.remove(toast.id), SHOWN_FOR_MS[toast.type]),
     );
+  }
+
+  private clearAnnouncement() {
+    this.announcement = null;
+    this.announcementTimer = undefined;
+  }
+
+  private stopAnnouncementTimer() {
+    clearTimeout(this.announcementTimer);
+    this.announcementTimer = undefined;
   }
 
   private stopTimer(id: number) {
