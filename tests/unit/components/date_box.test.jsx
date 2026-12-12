@@ -312,4 +312,23 @@ describe("DateBox", () => {
     expect(screen.getByText("loading...")).toBeInTheDocument();
     expect(store.goToMeal).toHaveBeenCalledTimes(1);
   });
+
+  it("gives every status heading tabindex=-1 so script can focus it without adding a Tab stop", () => {
+    const cases = [
+      [{ closed: false, reconciled: false, cancelled: false }, "OPEN"],
+      [{ closed: true, reconciled: false, cancelled: false }, "CLOSED"],
+      [{ closed: true, reconciled: true, cancelled: false }, "RECONCILED"],
+      [{ closed: false, reconciled: false, cancelled: true }, "CANCELLED"],
+    ];
+    for (const [mealFlags, text] of cases) {
+      const store = makeStore();
+      Object.assign(store.meal, mealFlags);
+      const { unmount } = renderBox(store);
+      const heading = screen.getByRole("heading", { level: 1, name: text });
+      expect(heading).toHaveAttribute("tabindex", "-1");
+      heading.focus();
+      expect(heading).toHaveFocus();
+      unmount();
+    }
+  });
 });

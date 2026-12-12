@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 import Modal from "react-modal";
+import watchDialogFocus from "../../helpers/watch_dialog_focus";
 
 Modal.setAppElement("#root");
 
@@ -77,6 +78,7 @@ function ConfirmModal({
     <Modal
       isOpen={isOpen}
       onRequestClose={onCancel}
+      contentRef={watchDialogFocus}
       // react-modal would focus the dialog itself; the autoFocus on
       // the cancel button places it on the safe answer instead, so
       // Enter is a no. The button mounts only when the dialog opens,
@@ -84,6 +86,22 @@ function ConfirmModal({
       shouldFocusAfterRender={false}
       aria={{ labelledby: messageId }}
       data={{ confirm: "true" }}
+      // Stop every keydown from reaching an enclosing Modal through React's
+      // tree (such as an edit form's Delete question). react-modal stops
+      // Escape but not Tab, so without this, Tab in a nested confirm dialog
+      // runs the outer dialog's scopeTab too and moves focus behind the
+      // confirm dialog (#335).
+      contentElement={(props, children) => (
+        <div
+          {...props}
+          onKeyDown={(e) => {
+            props.onKeyDown(e);
+            e.stopPropagation();
+          }}
+        >
+          {children}
+        </div>
+      )}
       style={{
         overlay: { zIndex: 10001 },
         content: {

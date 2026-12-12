@@ -281,6 +281,7 @@ button:focus {
 }
 .button.disabled,
 .button:disabled,
+.button[aria-disabled="true"],
 button.disabled,
 button:disabled {
   background-color: var(--brand-red-dark);
@@ -322,8 +323,10 @@ button.button-secondary:focus {
 }
 .button.button-secondary.disabled,
 .button.button-secondary:disabled,
+.button.button-secondary[aria-disabled="true"],
 button.button-secondary.disabled,
-button.button-secondary:disabled {
+button.button-secondary:disabled,
+button.button-secondary[aria-disabled="true"] {
   background-color: var(--gray-9);
   border-bottom-color: var(--gray-9);
   border-top-color: var(--gray-7);
@@ -358,8 +361,10 @@ button.button-success:focus {
 }
 .button.button-success.disabled,
 .button.button-success:disabled,
+.button.button-success[aria-disabled="true"],
 button.button-success.disabled,
-button.button-success:disabled {
+button.button-success:disabled,
+button.button-success[aria-disabled="true"] {
   background-color: var(--bright-green-dark);
   border-bottom-color: var(--bright-green-dark);
   border-top-color: var(--bright-green-light);
@@ -391,8 +396,10 @@ button.button-info:focus {
 }
 .button.button-info.disabled,
 .button.button-info:disabled,
+.button.button-info[aria-disabled="true"],
 button.button-info.disabled,
-button.button-info:disabled {
+button.button-info:disabled,
+button.button-info[aria-disabled="true"] {
   background-color: var(--teal-dark);
   border-bottom-color: var(--teal-dark);
   border-top-color: var(--teal-light);
@@ -424,8 +431,10 @@ button.button-warning:focus {
 }
 .button.button-warning.disabled,
 .button.button-warning:disabled,
+.button.button-warning[aria-disabled="true"],
 button.button-warning.disabled,
-button.button-warning:disabled {
+button.button-warning:disabled,
+button.button-warning[aria-disabled="true"] {
   background-color: var(--orange-dark);
   border-bottom-color: var(--orange-dark);
   border-top-color: var(--orange-light);
@@ -460,8 +469,10 @@ button.button-danger:focus {
 }
 .button.button-danger.disabled,
 .button.button-danger:disabled,
+.button.button-danger[aria-disabled="true"],
 button.button-danger.disabled,
-button.button-danger:disabled {
+button.button-danger:disabled,
+button.button-danger[aria-disabled="true"] {
   background-color: var(--bright-red-dark);
   border-bottom-color: var(--bright-red-dark);
   border-top-color: var(--bright-red-light);
@@ -493,8 +504,10 @@ button.button-light:focus {
 }
 .button.button-light.disabled,
 .button.button-light:disabled,
+.button.button-light[aria-disabled="true"],
 button.button-light.disabled,
-button.button-light:disabled {
+button.button-light:disabled,
+button.button-light[aria-disabled="true"] {
   background-color: var(--gray-5);
   border-bottom-color: var(--gray-5);
   border-top-color: var(--gray-2);
@@ -526,8 +539,10 @@ button.button-dark:focus {
 }
 .button.button-dark.disabled,
 .button.button-dark:disabled,
+.button.button-dark[aria-disabled="true"],
 button.button-dark.disabled,
-button.button-dark:disabled {
+button.button-dark:disabled,
+button.button-dark[aria-disabled="true"] {
   background-color: var(--gray-17);
   border-bottom-color: var(--gray-17);
   border-top-color: var(--gray-14);
@@ -550,6 +565,25 @@ button.button-link:hover {
   box-shadow: none;
   color: var(--brand-red);
   text-decoration: underline;
+}
+/* Buttons that use aria-disabled while a save waits stay focusable so
+   keyboard focus does not move to body. Give every button-* class and
+   button-link the same dimmed look as :disabled. Plain buttons with no
+   button-* class (such as + Guest and - Guest in the sign-up table)
+   keep their own look while waiting. */
+:is(.button, button):is(
+    .button-secondary,
+    .button-success,
+    .button-info,
+    .button-warning,
+    .button-danger,
+    .button-light,
+    .button-dark,
+    .button-link
+  )[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.5;
+  text-decoration: none;
 }
 .button-loader,
 .button-loader:hover {
@@ -1170,6 +1204,27 @@ table.table-striped tr:nth-child(odd) td {
   outline: 3px solid var(--focus-ring) !important;
   outline-offset: 2px !important;
 }
+/* In desktop Safari, react-modal moves focus by script on Tab and
+   Shift+Tab inside a dialog (scopeTab.js), and after a mouse click
+   WebKit leaves :focus-visible false on buttons and checkboxes (#327).
+   watchDialogFocus sets data-keyboard-focus on the open dialog only
+   when a key press moves focus to a control inside it, and clears it
+   on a pointer press. Draw the same 3px ring on :focus while that mark
+   is present. Specificity stays below [data-hide-focus-ring] repeated
+   six times (0,6,0) in tests/helpers/accessibility.js. */
+.ReactModal__Content[data-keyboard-focus] :focus {
+  outline: 3px solid var(--focus-ring) !important;
+  outline-offset: 2px !important;
+}
+.ReactModal__Content[data-keyboard-focus] .switch input:focus + label::before,
+.ReactModal__Content[data-keyboard-focus]
+  .pretty
+  input:focus
+  ~ .state
+  label::before {
+  outline: 3px solid var(--focus-ring) !important;
+  outline-offset: 2px !important;
+}
 /* Extras boxes use aria-disabled while a save or sign-up waits so the
    checkbox keeps focus. Match pretty-checkbox's dimmed disabled look
    without display: none. */
@@ -1189,9 +1244,22 @@ table.table-striped tr:nth-child(odd) td {
 .rdp-root button:disabled {
   pointer-events: none;
 }
+/* Keep the full 5px focus ring (3px outline + 2px offset) on screen
+   when moving focus to the meal status heading scrolls it into view. */
+[data-meal-status] {
+  scroll-margin-block: 8px;
+}
 /* An element with tabindex="-1" is not a Tab stop. Script puts the
    focus there (react-modal on the dialog box when it opens, so Escape
-   works), and a ring around a whole dialog would show nothing useful. */
-[tabindex="-1"]:focus-visible {
+   works), and a ring around a whole dialog would show nothing useful.
+   The meal status heading (data-meal-status) is the one exception: when
+   a meal button turns disabled or is removed while focused, focus moves
+   to the status heading and keyboard users see the focus ring there,
+   while mouse users see no outline
+   (docs/challenges/0032-everyone-can-use-it.md, History, 2026-12-11). */
+[tabindex="-1"]:not([data-meal-status]):focus-visible,
+[data-meal-status]:focus:not(:focus-visible),
+.ReactModal__Content[data-keyboard-focus] [tabindex="-1"]:focus,
+.ReactModal__Content[data-keyboard-focus][tabindex="-1"]:focus {
   outline: none !important;
 }

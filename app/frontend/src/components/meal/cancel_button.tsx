@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { observer } from "mobx-react-lite";
 import { useStore } from "../../helpers/store_context";
+import { useMealButtonFocus } from "../../helpers/meal_status_focus";
 import ConfirmBar from "../confirm_bar";
 
 // What this uses in the DataStore.
@@ -37,6 +38,7 @@ const CancelButton = observer(() => {
   // null when no question is open.
   const [asking, setAsking] = useState<Asking | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
   const meal = store.meal;
   const shown = !!meal && meal.date !== null && !meal.reconciled;
   const cancel = shown && !meal.cancelled;
@@ -58,6 +60,18 @@ const CancelButton = observer(() => {
     [asking, stillAsking],
   );
 
+  // Checking meal.date !== null changes nothing today, because Cancel is
+  // not on the page while a meal loads. It is here so both meal buttons
+  // follow the helper's rule (no meal id until the meal has loaded), and
+  // so a click on Next meal still cannot move focus to the status heading
+  // if this button is ever kept on the page while a meal loads.
+  const isSelfCloseGuarded = useMealButtonFocus(buttonRef, barRef, {
+    mealId: meal && meal.date !== null ? meal.id : null,
+    unavailable: Boolean(meal && meal.reconciled),
+    barOpen: stillAsking,
+    barClosedByItself: asking !== null && !stillAsking,
+  });
+
   if (!shown) {
     return null;
   }
@@ -66,7 +80,10 @@ const CancelButton = observer(() => {
   // Cancel sent before that save would be taken, and the cost refused
   // after it. Waiting for the save lets the server see the cost first
   // and refuse the Cancel instead, with its sentence.
-  const disabled =
+  //
+  // Keep the button focusable with aria-disabled while any wait lasts
+  // so keyboard focus stays on it instead of moving to body.
+  const waiting =
     store.mealLoading ||
     store.cancelledPending ||
     (cancel && store.billsPendingFor(meal.id));
@@ -79,14 +96,18 @@ const CancelButton = observer(() => {
         ref={buttonRef}
         type="button"
         className="button-link text-secondary"
-        onClick={() => setAsking({ mealId: meal.id, cancel })}
-        disabled={disabled}
+        onClick={() => {
+          if (waiting || isSelfCloseGuarded()) return;
+          setAsking({ mealId: meal.id, cancel });
+        }}
+        aria-disabled={waiting || undefined}
         aria-label={cancel ? "Cancel this dinner" : "Restore this dinner"}
       >
         {cancel ? "Cancel" : "Restore"}
       </button>
       {stillAsking && (
         <ConfirmBar
+          barRef={barRef}
           ariaLabel={question}
           question={
             <>

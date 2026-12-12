@@ -14,6 +14,7 @@ import { StoreContext } from "../../../app/frontend/src/helpers/store_context.js
 import CooksBox from "../../../app/frontend/src/components/meal/cooks_box.jsx";
 import { createDataStore } from "../helpers/create_data_store.js";
 import { BILL_ROW_SAVE_WAIT_MS } from "../../../app/frontend/src/stores/data_store_bills";
+import { expectConsole } from "../helpers/console_output.js";
 
 // A stub of the one bill shape CooksBox reads. The real Bill is a
 // mobx-state-tree node; the component only touches these fields. The
@@ -512,10 +513,11 @@ describe("CooksBox", () => {
     expect(pending).toHaveAttribute("placeholder", "pending");
   });
 
-  it("Yes erases the typed cost", () => {
+  it("Yes erases the typed cost and returns focus to the No cost switch", () => {
     const bill = makeBill({ amount: "12.00" });
     renderBox(makeEditStore([bill]));
-    fireEvent.click(screen.getByRole("checkbox"));
+    const noCost = screen.getByRole("checkbox", { name: "No cost for Alice" });
+    fireEvent.click(noCost);
 
     // The Yes button is armed only after armMs; jump the clock.
     const nowSpy = vi
@@ -526,6 +528,7 @@ describe("CooksBox", () => {
 
     expect(bill.toggleNoCost).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(noCost).toHaveFocus();
   });
 
   // The meal starts to load again (a bills save for it failed) while the
@@ -701,7 +704,7 @@ describe("CooksBox", () => {
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     });
 
-    it("Yes picks the name", () => {
+    it("Yes picks the name and returns focus to the cook menu", () => {
       const bill = carolsBill();
       renderBox(storeWith([bill]));
       fireEvent.change(carolsMenu(), { target: { value: "42" } });
@@ -716,6 +719,63 @@ describe("CooksBox", () => {
       expect(bill.setResident).toHaveBeenCalledTimes(1);
       expect(bill.setResident).toHaveBeenCalledWith("42");
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(carolsMenu()).toHaveFocus();
+    });
+
+    it("commits state changes and aria-disabled before focusin arrives after Yes on the switch and menu", () => {
+      const bill = carolsBill();
+      bill.toggleNoCost.mockImplementation(() => {
+        runInAction(() => {
+          bill.no_cost = true;
+          bill.amount = "";
+          bill.saving = true;
+        });
+      });
+      bill.setResident.mockImplementation((val) => {
+        runInAction(() => {
+          bill.resident_id = Number(val);
+          bill.saving = true;
+        });
+      });
+      renderBox(storeWith([bill]));
+
+      const toggle = screen.getByRole("checkbox", {
+        name: "No cost for Carol",
+      });
+      const switchAtFocusIn = [];
+      toggle.addEventListener("focusin", () => {
+        switchAtFocusIn.push({
+          checked: toggle.checked,
+          ariaDisabled: toggle.getAttribute("aria-disabled"),
+        });
+      });
+      fireEvent.click(toggle);
+      const nowSpy = vi
+        .spyOn(performance, "now")
+        .mockReturnValue(performance.now() + 1000);
+      fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+      expect(switchAtFocusIn).toEqual([
+        { checked: true, ariaDisabled: "true" },
+      ]);
+
+      act(() => {
+        runInAction(() => {
+          bill.saving = false;
+        });
+      });
+      const menu = carolsMenu();
+      const menuAtFocusIn = [];
+      menu.addEventListener("focusin", () => {
+        menuAtFocusIn.push({
+          value: menu.value,
+          ariaDisabled: menu.getAttribute("aria-disabled"),
+        });
+      });
+      fireEvent.change(menu, { target: { value: "42" } });
+      nowSpy.mockReturnValue(performance.now() + 2000);
+      fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+      nowSpy.mockRestore();
+      expect(menuAtFocusIn).toEqual([{ value: "42", ariaDisabled: "true" }]);
     });
 
     // Every menu offers an active cook who can cook, so a wrong pick is
@@ -1517,5 +1577,609 @@ describe("CooksBox", () => {
     });
     expect(offered(firstRow)).toEqual(["¯\\_(ツ)_/¯", "Alice R.", "Eve S."]);
     expect(offered(secondRow)).toEqual(["¯\\_(ツ)_/¯", "Eve S."]);
+  });
+
+  describe("restoring focus after a failed bills save reloads the meal", () => {
+    const mealJson = (overrides = {}) => ({
+      id: 1,
+      date: "2026-01-15",
+      description: "",
+      closed: false,
+      closed_at: null,
+      reconciled: false,
+      cancelled: false,
+      max: null,
+      next_id: 1,
+      prev_id: 1,
+      residents: [
+        {
+          id: 11,
+          meal_id: 1,
+          name: "Bob R.",
+          short_name: "Bob",
+          attending: true,
+          attending_at: null,
+          late: false,
+          vegetarian: false,
+          can_cook: true,
+          active: true,
+        },
+        {
+          id: 12,
+          meal_id: 1,
+          name: "Carol R.",
+          short_name: "Carol",
+          attending: true,
+          attending_at: null,
+          late: false,
+          vegetarian: false,
+          can_cook: false,
+          active: false,
+        },
+      ],
+      guests: [],
+      bills: [
+        { resident_id: 11, amount: "25.50", no_cost: false },
+        { resident_id: 12, amount: "10.00", no_cost: false },
+      ],
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      vi.clearAllMocks();
+      axios.mockReset();
+      axios.get.mockReset();
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function mountReal(overrides = {}) {
+      const store = createDataStore({ mealProps: { closed: false } });
+      store.loadData(mealJson(overrides), "server");
+      render(
+        <StoreContext.Provider value={store}>
+          <CooksBox />
+          <button type="button">Outside</button>
+        </StoreContext.Provider>,
+      );
+      return store;
+    }
+
+    it("restores focus to the No cost switch after a 422 save reloads the meal", async () => {
+      mountReal();
+      let resolveReload;
+      axios.mockRejectedValueOnce({
+        response: { status: 422, data: { message: "Save refused." } },
+      });
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveReload = resolve;
+          }),
+      );
+
+      const noCost = screen.getByRole("checkbox", { name: "No cost for Bob" });
+      noCost.focus();
+      fireEvent.click(noCost);
+      await act(() => vi.advanceTimersByTimeAsync(450));
+      fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+      expect(noCost).toHaveFocus();
+
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      expect(resolveReload).toBeDefined();
+      // Simulate the browser blurring the now-disabled control while loading.
+      fireEvent.blur(noCost, { relatedTarget: null });
+
+      await act(async () => {
+        resolveReload({ status: 200, data: mealJson() });
+      });
+
+      const reloadedNoCost = screen.getByRole("checkbox", {
+        name: "No cost for Bob",
+      });
+      expect(reloadedNoCost).not.toBe(noCost);
+      expect(reloadedNoCost).toHaveFocus();
+    });
+
+    it("restores focus to the retired cook menu after a 500 save reloads the meal", async () => {
+      mountReal();
+      let resolveReload;
+      axios
+        .mockRejectedValueOnce({ response: { status: 500 } })
+        .mockRejectedValueOnce({ response: { status: 500 } });
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveReload = resolve;
+          }),
+      );
+
+      const carolMenu = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[1];
+      carolMenu.focus();
+      fireEvent.change(carolMenu, { target: { value: "" } });
+      await act(() => vi.advanceTimersByTimeAsync(450));
+      fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+      expect(carolMenu).toHaveFocus();
+
+      expectConsole("error", /^Bad response from server/);
+      expectConsole("error", /^Bad response from server/);
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      carolMenu.blur();
+
+      await act(async () => {
+        resolveReload({ status: 200, data: mealJson() });
+      });
+
+      const reloadedCarolMenu = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[1];
+      expect(reloadedCarolMenu).not.toBe(carolMenu);
+      expect(reloadedCarolMenu).toHaveFocus();
+    });
+
+    it("restores focus to a cost input, uses the row's position for a blank row, and leaves focus alone when moved away or frozen", async () => {
+      const store = mountReal();
+
+      // Cost input on Bob's row. For a row that was blank at load time
+      // (loadedCookId === null), rowIndex is used.
+      const blankMenu = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[2];
+      blankMenu.focus();
+      const bobCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+      bobCost.focus();
+      expect(bobCost).toHaveFocus();
+
+      let resolveReload;
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveReload = resolve;
+          }),
+      );
+      act(() => {
+        store.loadMealAgain();
+      });
+      bobCost.blur();
+      await act(async () => {
+        resolveReload({ status: 200, data: mealJson() });
+      });
+      expect(
+        screen.getByRole("textbox", { name: "Set meal cost for Bob" }),
+      ).toHaveFocus();
+
+      // Blank row (loadedCookId === null) uses rowIndex.
+      const reloadedBlankMenu = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[2];
+      reloadedBlankMenu.focus();
+      let resolveBlankReload;
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveBlankReload = resolve;
+          }),
+      );
+      act(() => {
+        store.loadMealAgain();
+      });
+      reloadedBlankMenu.blur();
+      await act(async () => {
+        resolveBlankReload({ status: 200, data: mealJson() });
+      });
+      expect(
+        screen.getAllByRole("combobox", { name: "Select meal cook" })[2],
+      ).toHaveFocus();
+
+      // Moving focus outside CooksBox before reload keeps focus outside.
+      const outsideBtn = screen.getByRole("button", { name: "Outside" });
+      outsideBtn.focus();
+      let resolveOutsideReload;
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOutsideReload = resolve;
+          }),
+      );
+      act(() => {
+        store.loadMealAgain();
+      });
+      await act(async () => {
+        resolveOutsideReload({ status: 200, data: mealJson() });
+      });
+      expect(outsideBtn).toHaveFocus();
+
+      // Reconciled meal disables controls: reload throws nothing and leaves focus on body.
+      const bobNoCost = screen.getByRole("checkbox", {
+        name: "No cost for Bob",
+      });
+      bobNoCost.focus();
+      let resolveFrozenReload;
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFrozenReload = resolve;
+          }),
+      );
+      act(() => {
+        store.loadMealAgain();
+      });
+      bobNoCost.blur();
+      await act(async () => {
+        resolveFrozenReload({
+          status: 200,
+          data: mealJson({ reconciled: true }),
+        });
+      });
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("follows the same cook when the rows come back in another order, and leaves focus on body when that cook is gone", async () => {
+      mountReal();
+      let resolveReload;
+      axios.mockRejectedValueOnce({
+        response: { status: 422, data: { message: "Save refused." } },
+      });
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveReload = resolve;
+          }),
+      );
+
+      // Focus Bob at row 0, then reload with Carol at row 0 and Bob at row 1.
+      const bobNoCost = screen.getByRole("checkbox", {
+        name: "No cost for Bob",
+      });
+      bobNoCost.focus();
+      fireEvent.click(bobNoCost);
+      await act(() => vi.advanceTimersByTimeAsync(450));
+      fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      fireEvent.blur(bobNoCost, { relatedTarget: null });
+
+      await act(async () => {
+        resolveReload({
+          status: 200,
+          data: mealJson({
+            bills: [
+              { resident_id: 12, amount: "10.00", no_cost: false },
+              { resident_id: 11, amount: "25.50", no_cost: false },
+            ],
+          }),
+        });
+      });
+      expect(
+        screen.getByRole("checkbox", { name: "No cost for Bob" }),
+      ).toHaveFocus();
+
+      // Now reload without Carol while Carol is at row 0 and Bob is at row 1:
+      // Bob shifts into row 0, and focus must stay on body instead of moving
+      // to Bob's No cost switch.
+      let resolveRemovedReload;
+      axios.mockRejectedValueOnce({
+        response: { status: 422, data: { message: "Save refused." } },
+      });
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRemovedReload = resolve;
+          }),
+      );
+      const carolNoCost = screen.getByRole("checkbox", {
+        name: "No cost for Carol",
+      });
+      carolNoCost.focus();
+      fireEvent.click(carolNoCost);
+      await act(() => vi.advanceTimersByTimeAsync(450));
+      fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      fireEvent.blur(carolNoCost, { relatedTarget: null });
+
+      await act(async () => {
+        resolveRemovedReload({
+          status: 200,
+          data: mealJson({
+            bills: [{ resident_id: 11, amount: "25.50", no_cost: false }],
+          }),
+        });
+      });
+      expect(
+        screen.getByRole("checkbox", { name: "No cost for Bob" }),
+      ).not.toHaveFocus();
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("restores focus to a blank cook row only if that row is still blank after reload, and leaves focus on body when another cook fills it", async () => {
+      const store = mountReal();
+      act(() => {
+        store.loadData(
+          mealJson({
+            bills: [{ resident_id: 11, amount: "25.50", no_cost: false }],
+          }),
+          "server",
+        );
+      });
+
+      // 1. Focus blank row 1's cook menu while Bob's save fails and reloads
+      //    with Carol added at row 1 -> focus must NOT move to Carol's menu.
+      let resolveFilledReload;
+      axios.mockRejectedValueOnce({
+        response: { status: 422, data: { message: "Save refused." } },
+      });
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFilledReload = resolve;
+          }),
+      );
+
+      const bobCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+      fireEvent.change(bobCost, { target: { value: "40" } });
+      const blankMenu1 = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[1];
+      blankMenu1.focus();
+      fireEvent.blur(bobCost, { relatedTarget: blankMenu1 });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      fireEvent.blur(blankMenu1, { relatedTarget: null });
+      blankMenu1.blur();
+
+      await act(async () => {
+        resolveFilledReload({
+          status: 200,
+          data: mealJson({
+            bills: [
+              { resident_id: 11, amount: "25.50", no_cost: false },
+              { resident_id: 12, amount: "10.00", no_cost: false },
+            ],
+          }),
+        });
+      });
+
+      const menusAfterFill = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      });
+      expect(menusAfterFill[1]).toHaveValue("12");
+      expect(menusAfterFill[1]).not.toHaveFocus();
+      expect(document.activeElement).toBe(document.body);
+
+      // 2. Focus blank row 2's cook menu while Bob's save fails and reloads
+      //    with row 2 still blank -> focus returns to blank row 2's menu.
+      let resolveBlankReload;
+      axios.mockRejectedValueOnce({
+        response: { status: 422, data: { message: "Save refused." } },
+      });
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveBlankReload = resolve;
+          }),
+      );
+
+      const bobCost2 = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+      fireEvent.change(bobCost2, { target: { value: "41" } });
+      const blankMenu2 = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[2];
+      blankMenu2.focus();
+      fireEvent.blur(bobCost2, { relatedTarget: blankMenu2 });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      fireEvent.blur(blankMenu2, { relatedTarget: null });
+      blankMenu2.blur();
+
+      await act(async () => {
+        resolveBlankReload({
+          status: 200,
+          data: mealJson({
+            bills: [
+              { resident_id: 11, amount: "25.50", no_cost: false },
+              { resident_id: 12, amount: "10.00", no_cost: false },
+            ],
+          }),
+        });
+      });
+
+      const menusAfterBlank = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      });
+      expect(menusAfterBlank[2]).toHaveValue("");
+      expect(menusAfterBlank[2]).toHaveFocus();
+    });
+
+    it("does not throw when the meal becomes null after a failed-save reload finishes", () => {
+      const store = mountReal();
+      const bobNoCost = screen.getByRole("checkbox", {
+        name: "No cost for Bob",
+      });
+      bobNoCost.focus();
+      axios.get.mockImplementationOnce(() => new Promise(() => {}));
+
+      act(() => {
+        store.loadMealAgain();
+      });
+      bobNoCost.blur();
+
+      expect(() => {
+        act(() => {
+          store.loadData(mealJson(), "server");
+          store.teardownMealPage();
+        });
+      }).not.toThrow();
+    });
+
+    it("forgets the remembered cook control when focus moves to another control during reload and then blurs to body", async () => {
+      mountReal();
+      const outsideBtn = screen.getByRole("button", { name: "Outside" });
+
+      // Case 1: focus moves directly from the cook control to Outside while
+      // mealLoading is true, then blurs to body.
+      let resolveFirstReload;
+      axios.mockRejectedValueOnce({
+        response: { status: 422, data: { message: "Save refused." } },
+      });
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstReload = resolve;
+          }),
+      );
+
+      const bobNoCost = screen.getByRole("checkbox", {
+        name: "No cost for Bob",
+      });
+      bobNoCost.focus();
+      fireEvent.click(bobNoCost);
+      await act(() => vi.advanceTimersByTimeAsync(450));
+      fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+
+      outsideBtn.focus();
+      outsideBtn.blur();
+      expect(document.activeElement).toBe(document.body);
+
+      await act(async () => {
+        resolveFirstReload({ status: 200, data: mealJson() });
+      });
+      expect(document.activeElement).toBe(document.body);
+
+      // Case 2: real-browser order — disabling blurs the cook control to body
+      // first, then the person moves focus to Outside and blurs to body.
+      let resolveSecondReload;
+      axios.mockRejectedValueOnce({
+        response: { status: 422, data: { message: "Save refused." } },
+      });
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecondReload = resolve;
+          }),
+      );
+
+      const bobNoCostAgain = screen.getByRole("checkbox", {
+        name: "No cost for Bob",
+      });
+      bobNoCostAgain.focus();
+      fireEvent.click(bobNoCostAgain);
+      await act(() => vi.advanceTimersByTimeAsync(450));
+      fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+
+      fireEvent.blur(bobNoCostAgain, { relatedTarget: null });
+      bobNoCostAgain.blur();
+      outsideBtn.focus();
+      outsideBtn.blur();
+      expect(document.activeElement).toBe(document.body);
+
+      await act(async () => {
+        resolveSecondReload({ status: 200, data: mealJson() });
+      });
+      expect(document.activeElement).toBe(document.body);
+    });
+  });
+
+  describe("ignoring a fast second press on No cost after Yes", () => {
+    it("ignores a press 399 ms after Yes, takes one at 400 ms, and still takes a press on another row inside 400 ms", () => {
+      let now = 10_000;
+      const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+      try {
+        const store = createDataStore({ mealProps: { closed: false } });
+        store.loadData(
+          {
+            id: 1,
+            date: "2026-01-15",
+            description: "",
+            closed: false,
+            closed_at: null,
+            reconciled: false,
+            cancelled: false,
+            max: null,
+            next_id: 1,
+            prev_id: 1,
+            residents: [
+              {
+                id: 11,
+                meal_id: 1,
+                name: "Bob R.",
+                short_name: "Bob",
+                attending: true,
+                attending_at: null,
+                late: false,
+                vegetarian: false,
+                can_cook: true,
+                active: true,
+              },
+              {
+                id: 12,
+                meal_id: 1,
+                name: "Carol R.",
+                short_name: "Carol",
+                attending: true,
+                attending_at: null,
+                late: false,
+                vegetarian: false,
+                can_cook: true,
+                active: true,
+              },
+            ],
+            guests: [],
+            bills: [
+              { resident_id: 11, amount: "25.50", no_cost: false },
+              { resident_id: 12, amount: null, no_cost: false },
+            ],
+          },
+          "server",
+        );
+
+        render(
+          <StoreContext.Provider value={store}>
+            <CooksBox />
+          </StoreContext.Provider>,
+        );
+
+        const bobNoCost = screen.getByRole("checkbox", {
+          name: "No cost for Bob",
+        });
+        const carolNoCost = screen.getByRole("checkbox", {
+          name: "No cost for Carol",
+        });
+
+        // Open the "Erase Bob's $25.50?" bar and confirm after 400 ms.
+        fireEvent.click(bobNoCost);
+        now += 400;
+        fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+        expect(bobNoCost).toBeChecked();
+        expect(bobNoCost).not.toHaveAttribute("aria-disabled");
+        expect(bobNoCost).toHaveFocus();
+
+        // Another row's No cost switch works right away within the 400 ms.
+        now += 100;
+        fireEvent.click(carolNoCost);
+        expect(carolNoCost).toBeChecked();
+
+        // 399 ms after Yes, a second press on Bob's switch changes nothing.
+        now += 299;
+        fireEvent.click(bobNoCost);
+        expect(bobNoCost).toBeChecked();
+
+        // At 400 ms after Yes, pressing Bob's switch turns No cost off.
+        now += 1;
+        fireEvent.click(bobNoCost);
+        expect(bobNoCost).not.toBeChecked();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
   });
 });

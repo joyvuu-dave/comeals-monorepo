@@ -59,10 +59,11 @@ export interface MealPageStore extends ReturnType<typeof mealPageVolatile> {
   ownPush(data: unknown): boolean;
   saveBillsBeforeLeaving(): void;
   dropFixedCookInTwoRows(): void;
+  billsSaveActiveFor(mealId: number): boolean;
   billsPendingFor(mealId: number): boolean;
   ensureResidentsChannel(): void;
-  settleClosed(mealId: number): void;
-  settleCancelled(mealId: number): void;
+  settleClosed(mealId: number, succeeded?: boolean): void;
+  settleCancelled(mealId: number, succeeded?: boolean): void;
   loadDataAsync(options?: { afterRefetchRetry?: boolean }): void;
   loadMealAgain(): void;
   holdMealAnswer(
@@ -134,10 +135,38 @@ export function mealPageVolatile() {
     // afterBillsIdle makes it once nothing is pending for the meal
     // (#136). Any fetch of the meal clears it.
     mealReloadWanted: null as number | null,
+    // True while the PATCH for open/close or cancel/restore has no answer
+    // yet. An unrelated refetch (such as a live update) must not clear
+    // closedPending or cancelledPending before that PATCH is answered.
+    closedRequestInFlight: false,
+    cancelledRequestInFlight: false,
+    // The meal id whose open/close or cancel/restore PATCH succeeded and
+    // is waiting for its follow-up load to finish so the new state can be
+    // spoken to a screen reader. null when no message is owed.
+    announceClosedForMealId: null as number | null,
+    announceCancelledForMealId: null as number | null,
+    // Counts reloads started by loadMealAgain() after a failed bills save
+    // so CooksBox restores focus after those reloads and not after
+    // unrelated live updates.
+    mealReloadCount: 0,
   };
 }
 
 export function mealPageActions(self: MealPageStore) {
+  function clearSettledPending() {
+    if (!self.closedRequestInFlight) {
+      self.closedPending = false;
+    }
+    if (!self.cancelledRequestInFlight) {
+      self.cancelledPending = false;
+    }
+  }
+
+  function clearPendingAnnouncements() {
+    self.announceClosedForMealId = null;
+    self.announceCancelledForMealId = null;
+  }
+
   return {
     // The description save pipeline lives on the meal node (issue #35),
     // so unsaved text stays protected even after the user navigates to
@@ -171,11 +200,20 @@ export function mealPageActions(self: MealPageStore) {
     // refetch lets loadData write the server's truth, including the
     // server's closed_at (the client clock is never used). There is no
     // rollback on purpose: the meal node is edited in place by refetches,
-    // so a blind flip could invert fresh data. The copy of the meal on
-    // the device goes, as after a Cancel (settleCancelled).
-    settleClosed(mealId: number) {
-      self.closedPending = false;
+    // so a blind flip could invert fresh data. closedPending stays true
+    // until the follow-up load ends or fails so the button does not take
+    // a second press while the page still reloads. The copy of the meal
+    // on the device goes, as after a Cancel (settleCancelled).
+    settleClosed(mealId: number, succeeded = false) {
+      self.closedRequestInFlight = false;
       evictMealCache(mealId);
+      if (!self.meal) {
+        self.closedPending = false;
+        return;
+      }
+      if (succeeded && self.meal.id === mealId) {
+        self.announceClosedForMealId = mealId;
+      }
       self.loadDataAsync();
     },
     // Closing no longer requires costs to be filled in. Forcing a
@@ -194,29 +232,43 @@ export function mealPageActions(self: MealPageStore) {
       const val = !meal.closed;
       meal.closed = val;
       self.closedPending = true;
+      self.closedRequestInFlight = true;
+      self.announceClosedForMealId = null;
 
       api.meals
         .updateClosed(mealId, {
           closed: val,
           socketId: window.Comeals.socketId,
         })
-        .catch(function (error: unknown) {
-          handleAxiosError(error);
-        })
-        .then(function () {
-          self.settleClosed(mealId);
-        });
+        .then(
+          function () {
+            self.settleClosed(mealId, true);
+          },
+          function (error: unknown) {
+            handleAxiosError(error);
+            self.settleClosed(mealId, false);
+          },
+        );
     },
     // Runs when a Cancel or Restore settles, either way. Nothing on the
     // page changed at the tap, so the refetch is what shows the answer.
-    // The person may have gone to another meal by now, and then the
-    // refetch is of that meal. So the copy of the meal the change was
-    // about is deleted from the device here: the push for the change
-    // skips this screen, and the next visit to the meal must not show
-    // it as it was before (#174).
-    settleCancelled(mealId: number) {
-      self.cancelledPending = false;
+    // cancelledPending stays true until that refetch ends or fails so
+    // the button cannot open a second confirm bar while it still shows
+    // the old word. The person may have gone to another meal by now,
+    // and then the refetch is of that meal. So the copy of the meal the
+    // change was about is deleted from the device here: the push for
+    // the change skips this screen, and the next visit to the meal must
+    // not show it as it was before (#174).
+    settleCancelled(mealId: number, succeeded = false) {
+      self.cancelledRequestInFlight = false;
       evictMealCache(mealId);
+      if (!self.meal) {
+        self.cancelledPending = false;
+        return;
+      }
+      if (succeeded && self.meal.id === mealId) {
+        self.announceCancelledForMealId = mealId;
+      }
       self.loadDataAsync();
     },
     // Cancel the dinner, or restore it (ADR 0011 rule 11). The page
@@ -232,6 +284,8 @@ export function mealPageActions(self: MealPageStore) {
       const meal = self.meal;
       if (!meal || meal.id !== mealId) return;
       self.cancelledPending = true;
+      self.cancelledRequestInFlight = true;
+      self.announceCancelledForMealId = null;
       // Read now: by the time the answer comes, the person may be on
       // another meal, and then a refusal names this one (#174).
       const mealDay = mealDayLabel(meal.date);
@@ -241,19 +295,22 @@ export function mealPageActions(self: MealPageStore) {
           cancelled,
           socketId: window.Comeals.socketId,
         })
-        .catch(function (error: unknown) {
-          if (self.meal?.id === mealId) {
-            handleAxiosError(error);
-            return;
-          }
-          handleAxiosError(error, {
-            show: (message: string, type: ToastType) =>
-              toastStore.show(`${mealDay}: ${message}`, type),
-          });
-        })
-        .then(function () {
-          self.settleCancelled(mealId);
-        });
+        .then(
+          function () {
+            self.settleCancelled(mealId, true);
+          },
+          function (error: unknown) {
+            if (self.meal?.id === mealId) {
+              handleAxiosError(error);
+            } else {
+              handleAxiosError(error, {
+                show: (message: string, type: ToastType) =>
+                  toastStore.show(`${mealDay}: ${message}`, type),
+              });
+            }
+            self.settleCancelled(mealId, false);
+          },
+        );
     },
     // `afterRefetchRetry` is true for the one more try of a fetch that
     // failed while the meal's rows were on screen: if it fails too, it
@@ -269,6 +326,9 @@ export function mealPageActions(self: MealPageStore) {
       // pending for the meal (afterBillsIdle).
       if (self.billsPendingFor(mealIdAtFetch)) {
         self.mealReloadWanted = mealIdAtFetch;
+        if (!self.billsSaveActiveFor(mealIdAtFetch)) {
+          clearSettledPending();
+        }
         return;
       }
       self.mealReloadWanted = null;
@@ -322,6 +382,7 @@ export function mealPageActions(self: MealPageStore) {
           // not loop retries forever. The state change comes first:
           // the console logging must not be able to break it.
           function (error: unknown) {
+            if (!self.mealFetches.isCurrent(fetchToken)) return;
             self.handleMealLoadError(
               error,
               mealIdAtFetch,
@@ -343,6 +404,7 @@ export function mealPageActions(self: MealPageStore) {
     // is pending for the meal (loadDataAsync).
     loadMealAgain() {
       self.mealLoading = true;
+      self.mealReloadCount += 1;
       self.loadDataAsync();
     },
     // An answer to a fetch of this meal arrived. It must not build the
@@ -384,7 +446,12 @@ export function mealPageActions(self: MealPageStore) {
     afterBillsIdle() {
       const meal = self.meal;
       if (!meal || self.mealReloadWanted !== meal.id) return;
-      if (self.billsPendingFor(meal.id)) return;
+      if (self.billsPendingFor(meal.id)) {
+        if (!self.billsSaveActiveFor(meal.id)) {
+          clearSettledPending();
+        }
+        return;
+      }
       self.loadDataAsync();
     },
     // A meal fetch failed. The FIRST load of the meal on screen is
@@ -398,10 +465,14 @@ export function mealPageActions(self: MealPageStore) {
       mealId: number,
       afterRefetchRetry = false,
     ) {
+      clearSettledPending();
       if (!self.meal || self.meal.id !== mealId) return;
       const status = statusIn(error);
       if (!self.mealLoading) {
-        if (status === 404 || afterRefetchRetry) return;
+        if (status === 404 || afterRefetchRetry) {
+          clearPendingAnnouncements();
+          return;
+        }
         if (self.mealRefetchRetryTimer !== null) return;
         self.mealRefetchRetryTimer = setTimeout(function () {
           self.onMealRefetchRetryTimer(mealId);
@@ -409,6 +480,7 @@ export function mealPageActions(self: MealPageStore) {
         return;
       }
       if (status === 404) {
+        clearPendingAnnouncements();
         self.cancelMealRetry();
         self.mealLoadNotFound = true;
         return;
@@ -421,6 +493,8 @@ export function mealPageActions(self: MealPageStore) {
     // its first load, the page would say "loading..." forever, so it
     // says what happened instead.
     handleMealProcessingError(error: unknown, mealId: number) {
+      clearSettledPending();
+      clearPendingAnnouncements();
       console.error("Could not use the meal from the server:", error);
       notifyError(error);
       if (!self.meal || self.meal.id !== mealId) return;
@@ -639,8 +713,24 @@ export function mealPageActions(self: MealPageStore) {
 
       // The server's answer shows the meal's head count, so a load the
       // sign-up list asked for has landed. The copy on the device may be
-      // older than what the server has.
-      if (source === "server") self.mealLoadedFromServer(meal.id);
+      // older than what the server has. Also end any wait from a settled
+      // open/close or cancel/restore save and announce its new state.
+      if (source === "server") {
+        self.mealLoadedFromServer(meal.id);
+        const announceClosed = self.announceClosedForMealId === meal.id;
+        const announceCancelled = self.announceCancelledForMealId === meal.id;
+        clearSettledPending();
+        clearPendingAnnouncements();
+        if (announceCancelled && meal.cancelled) {
+          toastStore.announce("Dinner cancelled.");
+        } else if (!meal.cancelled && !meal.reconciled) {
+          if (announceClosed) {
+            toastStore.announce(meal.closed ? "Meal closed." : "Meal open.");
+          } else if (announceCancelled) {
+            toastStore.announce("Dinner restored.");
+          }
+        }
+      }
 
       self.watchMealChannel(meal.id);
 
@@ -742,6 +832,8 @@ export function mealPageActions(self: MealPageStore) {
       // A retry belongs to the meal it was scheduled for; the new
       // meal starts with a clean slate and a fresh backoff.
       self.cancelMealRetry();
+      clearSettledPending();
+      clearPendingAnnouncements();
 
       // A bills save for this meal from an earlier visit has no answer
       // yet. Rows built now, from the server or from the copy on the
@@ -821,6 +913,8 @@ export function mealPageActions(self: MealPageStore) {
       // No meal page, no retry: the timer must not fire on the
       // calendar.
       self.cancelMealRetry();
+      clearSettledPending();
+      clearPendingAnnouncements();
     },
   };
 }

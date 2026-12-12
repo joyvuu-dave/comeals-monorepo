@@ -265,26 +265,9 @@ function DayPickerInputWrapper({
   // Escape closes only the picker and puts focus back on the field so
   // it does not reach an enclosing dialog. Enter or Space on the
   // already-chosen day closes the picker, keeps that day, and returns
-  // focus to the field. Option+Tab in Safari keeps its native handling
-  // while moving inside the picker so react-modal's scopeTab does not
-  // replace it with a script focus that hides the focus ring after a
-  // mouse click; leaving the picker still propagates to react-modal.
+  // focus to the field.
   function handleWrapperKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!isOpen) return;
-    if (event.key === "Tab" && event.altKey) {
-      const leavingBackward =
-        event.shiftKey && event.target === inputRef.current;
-      const lastPopupStop =
-        popupRef.current!.querySelector<HTMLButtonElement>(
-          '[role="grid"] button[tabindex="0"]',
-        ) ??
-        popupRef.current!.querySelector<HTMLButtonElement>(".rdp-button_next");
-      const leavingForward = !event.shiftKey && event.target === lastPopupStop;
-      if (!leavingBackward && !leavingForward) {
-        event.stopPropagation();
-        return;
-      }
-    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
