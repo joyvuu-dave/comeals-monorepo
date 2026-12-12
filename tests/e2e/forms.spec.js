@@ -1,6 +1,18 @@
 const { devices } = require("@playwright/test");
-const { test, expect } = require("../helpers/test");
-const { FROZEN_NOW, setupAuthenticatedPage } = require("../helpers/setup");
+const {
+  test,
+  expect,
+  httpFailurePattern,
+  combinePatterns,
+} = require("../helpers/test");
+const {
+  FROZEN_NOW,
+  rails500,
+  setupAuthenticatedPage,
+  stubPusher,
+  disableIdleTimer,
+  mockApi,
+} = require("../helpers/setup");
 const { nextKey } = require("../helpers/accessibility");
 const eventFixture = require("../fixtures/event.json");
 
@@ -840,210 +852,266 @@ test.describe("Form CRUD", () => {
       await expect(plainGrid).toBeHidden();
     });
 
-    test("Tab and Shift+Tab out of an open Day picker land on the neighboring form control in real desktop Chrome and WebKit", async ({
+    const dayPickerTabOutForms = [
+      {
+        url: "/calendar/all/2026-01-15/events/new/",
+        dialogName: "New Event",
+        prev: { id: "event-new-description" },
+        next: { id: "event-new-start-time" },
+      },
+      {
+        url: "/calendar/all/2026-01-15/events/edit/70/",
+        dialogName: "Edit Event",
+        prev: { id: "event-edit-description" },
+        next: { id: "event-edit-start-time" },
+      },
+      {
+        url: "/calendar/all/2026-01-15/common-house-reservations/new/",
+        dialogName: "New Common House Reservation",
+        prev: { id: "ch-new-title" },
+        next: { id: "ch-new-start-time" },
+      },
+      {
+        url: "/calendar/all/2026-01-15/common-house-reservations/edit/70/",
+        dialogName: "Edit Common House Reservation",
+        prev: { id: "ch-edit-title" },
+        next: { id: "ch-edit-start-time" },
+      },
+      {
+        url: "/calendar/all/2026-01-15/guest-room-reservations/new/",
+        dialogName: "New Guest Room Reservation",
+        prev: { id: "guest-room-new-host" },
+        next: { buttonText: "Create" },
+      },
+      {
+        url: "/calendar/all/2026-01-15/guest-room-reservations/edit/70/",
+        dialogName: "Edit Guest Room Reservation",
+        prev: { id: "guest-room-edit-host" },
+        next: { buttonText: "Update" },
+      },
+    ];
+
+    async function expectFocusedTabOutControl(targetPage, expected) {
+      const active = await targetPage.evaluate(() => {
+        for (const animation of window.document.getAnimations()) {
+          const timing =
+            animation.effect && animation.effect.getComputedTiming();
+          if (timing && timing.endTime === Infinity) continue;
+          animation.finish();
+        }
+        const el = window.document.activeElement;
+        const s = el ? window.getComputedStyle(el) : null;
+        return {
+          tag: el ? el.tagName : null,
+          id: el ? el.id : "",
+          text: el ? (el.textContent || "").trim() : "",
+          isModalContent: Boolean(
+            el && el.classList.contains("ReactModal__Content"),
+          ),
+          outlineStyle: s ? s.outlineStyle : "",
+          outlineWidth: s ? s.outlineWidth : "",
+        };
+      });
+      expect(active.isModalContent).toBe(false);
+      if (expected.id) {
+        expect(active.id).toBe(expected.id);
+      } else {
+        expect(active.tag).toBe("BUTTON");
+        expect(active.text).toBe(expected.buttonText);
+      }
+      expect(active.outlineStyle).toBe("solid");
+      expect(active.outlineWidth).toBe("3px");
+    }
+
+    async function runFormTabOutChecks(targetPage, forms, key, prevKey) {
+      await targetPage.clock.setFixedTime(FROZEN_NOW);
+      for (const form of forms) {
+        await targetPage.goto(form.url);
+        await targetPage.waitForLoadState("networkidle");
+        const dialog = targetPage.getByRole("dialog", {
+          name: form.dialogName,
+        });
+        const dayField = dialog.getByLabel("Day", { exact: true });
+        const grid = dialog.getByRole("grid");
+        await expect(dayField).toBeEnabled();
+
+        // Shift+Tab from the Day field while the picker is open -> previous control.
+        await dayField.click();
+        await expect(grid).toBeVisible();
+        await targetPage.keyboard.press(prevKey);
+        await expect(grid).toBeHidden();
+        await expectFocusedTabOutControl(targetPage, form.prev);
+
+        // Tab past the last stop of the open picker -> next control.
+        await dayField.focus();
+        await targetPage.keyboard.press("Enter");
+        await expect(grid).toBeVisible();
+        await targetPage.keyboard.press(key);
+        await expect(grid).toBeHidden();
+        await expectFocusedTabOutControl(targetPage, form.next);
+      }
+    }
+
+    async function runExtraTabOutChecks(targetPage, key, prevKey) {
+      await targetPage.clock.setFixedTime(FROZEN_NOW);
+
+      // All-disabled month (Dec 2015, outside the 10-year window):
+      // Tab past Next Month -> Start Time; Shift+Tab from Day -> Description.
+      await targetPage.goto("/calendar/all/2015-12-01/events/new/");
+      await targetPage.waitForLoadState("networkidle");
+      const disabledDialog = targetPage.getByRole("dialog", {
+        name: "New Event",
+      });
+      const disabledDay = disabledDialog.getByLabel("Day", { exact: true });
+      const disabledGrid = disabledDialog.getByRole("grid");
+      await disabledDay.focus();
+      await targetPage.keyboard.press("Enter");
+      await expect(disabledGrid).toBeVisible();
+      await targetPage.keyboard.press(key); // Previous Month -> Next Month
+      await targetPage.keyboard.press(key); // Next Month -> Start Time
+      await expect(disabledGrid).toBeHidden();
+      await expectFocusedTabOutControl(targetPage, {
+        id: "event-new-start-time",
+      });
+
+      await disabledDay.click();
+      await expect(disabledGrid).toBeVisible();
+      await targetPage.keyboard.press(prevKey);
+      await expect(disabledGrid).toBeHidden();
+      await expectFocusedTabOutControl(targetPage, {
+        id: "event-new-description",
+      });
+
+      // General watchDialogFocus case: any blur handler that changes
+      // dialog children during a native Tab must not move focus to the
+      // dialog itself.
+      await targetPage.goto("/calendar/all/2026-01-15/events/new/");
+      await targetPage.waitForLoadState("networkidle");
+      const generalDialog = targetPage.getByRole("dialog", {
+        name: "New Event",
+      });
+      const titleField = generalDialog.getByLabel("Title");
+      await titleField.evaluate((el) => {
+        const marker = window.document.createElement("span");
+        el.parentElement.appendChild(marker);
+        el.addEventListener(
+          "blur",
+          () => {
+            marker.remove();
+          },
+          { once: true },
+        );
+      });
+      await titleField.focus();
+      await targetPage.keyboard.press(key);
+      await expectFocusedTabOutControl(targetPage, {
+        id: "event-new-description",
+      });
+
+      // Day field outside a dialog (no tabindex="-1" dialog wrapper).
+      await targetPage.evaluate(() => {
+        window.document
+          .querySelector(".ReactModal__Content")
+          .removeAttribute("tabindex");
+      });
+      const plainDay = targetPage.getByLabel("Day", { exact: true });
+      const plainGrid = targetPage.getByRole("grid");
+      await plainDay.focus();
+      await targetPage.keyboard.press("Enter");
+      await expect(plainGrid).toBeVisible();
+      await targetPage.keyboard.press(key);
+      await expect(plainGrid).toBeHidden();
+      await expectFocusedTabOutControl(targetPage, {
+        id: "event-new-start-time",
+      });
+
+      await plainDay.click();
+      await expect(plainGrid).toBeVisible();
+      await targetPage.keyboard.press(prevKey);
+      await expect(plainGrid).toBeHidden();
+      await expectFocusedTabOutControl(targetPage, {
+        id: "event-new-description",
+      });
+    }
+
+    async function withIpadWebKitPage(browser, fn) {
+      const ipadCtx = await browser.newContext({
+        userAgent: devices["iPad (gen 11)"].userAgent,
+      });
+      try {
+        const ipadPage = await ipadCtx.newPage();
+        await setupAuthenticatedPage(ipadPage, ipadCtx);
+        const ipadUa = await ipadPage.evaluate(
+          () => window.navigator.userAgent,
+        );
+        expect(ipadUa).toMatch(/\biPad\b/);
+        await fn(ipadPage);
+      } finally {
+        await ipadCtx.close();
+      }
+    }
+
+    test("Tab and Shift+Tab out of an open Day picker go to the neighboring form control on Event and Common House forms", async ({
       page,
-      browser,
     }, testInfo) => {
       if (testInfo.project.name === "chromium") {
         const ua = await page.evaluate(() => window.navigator.userAgent);
         expect(ua).toMatch(/\bChrome\//);
       }
-
-      const forms = [
-        {
-          url: "/calendar/all/2026-01-15/events/new/",
-          dialogName: "New Event",
-          prev: { id: "event-new-description" },
-          next: { id: "event-new-start-time" },
-        },
-        {
-          url: "/calendar/all/2026-01-15/events/edit/70/",
-          dialogName: "Edit Event",
-          prev: { id: "event-edit-description" },
-          next: { id: "event-edit-start-time" },
-        },
-        {
-          url: "/calendar/all/2026-01-15/common-house-reservations/new/",
-          dialogName: "New Common House Reservation",
-          prev: { id: "ch-new-title" },
-          next: { id: "ch-new-start-time" },
-        },
-        {
-          url: "/calendar/all/2026-01-15/common-house-reservations/edit/70/",
-          dialogName: "Edit Common House Reservation",
-          prev: { id: "ch-edit-title" },
-          next: { id: "ch-edit-start-time" },
-        },
-        {
-          url: "/calendar/all/2026-01-15/guest-room-reservations/new/",
-          dialogName: "New Guest Room Reservation",
-          prev: { id: "guest-room-new-host" },
-          next: { buttonText: "Create" },
-        },
-        {
-          url: "/calendar/all/2026-01-15/guest-room-reservations/edit/70/",
-          dialogName: "Edit Guest Room Reservation",
-          prev: { id: "guest-room-edit-host" },
-          next: { buttonText: "Update" },
-        },
-      ];
-
-      async function runTabOutChecks(targetPage, key, prevKey) {
-        await targetPage.clock.setFixedTime(FROZEN_NOW);
-
-        const readActive = () =>
-          targetPage.evaluate(() => {
-            for (const animation of window.document.getAnimations()) {
-              const timing =
-                animation.effect && animation.effect.getComputedTiming();
-              if (timing && timing.endTime === Infinity) continue;
-              animation.finish();
-            }
-            const el = window.document.activeElement;
-            const s = el ? window.getComputedStyle(el) : null;
-            return {
-              tag: el ? el.tagName : null,
-              id: el ? el.id : "",
-              text: el ? (el.textContent || "").trim() : "",
-              isModalContent: Boolean(
-                el && el.classList.contains("ReactModal__Content"),
-              ),
-              outlineStyle: s ? s.outlineStyle : "",
-              outlineWidth: s ? s.outlineWidth : "",
-            };
-          });
-
-        const expectFocusedControl = async (expected) => {
-          const active = await readActive();
-          expect(active.isModalContent).toBe(false);
-          if (expected.id) {
-            expect(active.id).toBe(expected.id);
-          } else {
-            expect(active.tag).toBe("BUTTON");
-            expect(active.text).toBe(expected.buttonText);
-          }
-          expect(active.outlineStyle).toBe("solid");
-          expect(active.outlineWidth).toBe("3px");
-        };
-
-        for (const form of forms) {
-          await targetPage.goto(form.url);
-          await targetPage.waitForLoadState("networkidle");
-          const dialog = targetPage.getByRole("dialog", {
-            name: form.dialogName,
-          });
-          const dayField = dialog.getByLabel("Day", { exact: true });
-          const grid = dialog.getByRole("grid");
-          await expect(dayField).toBeEnabled();
-
-          // Shift+Tab from the Day field while the picker is open -> previous control.
-          await dayField.click();
-          await expect(grid).toBeVisible();
-          await targetPage.keyboard.press(prevKey);
-          await expect(grid).toBeHidden();
-          await expectFocusedControl(form.prev);
-
-          // Tab past the last stop of the open picker -> next control.
-          await dayField.focus();
-          await targetPage.keyboard.press("Enter");
-          await expect(grid).toBeVisible();
-          await targetPage.keyboard.press(key);
-          await expect(grid).toBeHidden();
-          await expectFocusedControl(form.next);
-        }
-
-        // All-disabled month (Dec 2015, outside the 10-year window):
-        // Tab past Next Month -> Start Time; Shift+Tab from Day -> Description.
-        await targetPage.goto("/calendar/all/2015-12-01/events/new/");
-        await targetPage.waitForLoadState("networkidle");
-        const disabledDialog = targetPage.getByRole("dialog", {
-          name: "New Event",
-        });
-        const disabledDay = disabledDialog.getByLabel("Day", { exact: true });
-        const disabledGrid = disabledDialog.getByRole("grid");
-        await disabledDay.focus();
-        await targetPage.keyboard.press("Enter");
-        await expect(disabledGrid).toBeVisible();
-        await targetPage.keyboard.press(key); // Previous Month -> Next Month
-        await targetPage.keyboard.press(key); // Next Month -> Start Time
-        await expect(disabledGrid).toBeHidden();
-        await expectFocusedControl({ id: "event-new-start-time" });
-
-        await disabledDay.click();
-        await expect(disabledGrid).toBeVisible();
-        await targetPage.keyboard.press(prevKey);
-        await expect(disabledGrid).toBeHidden();
-        await expectFocusedControl({ id: "event-new-description" });
-
-        // General watchDialogFocus case: any blur handler that mutates
-        // dialog children during a native Tab must not pull focus to the
-        // dialog itself.
-        await targetPage.goto("/calendar/all/2026-01-15/events/new/");
-        await targetPage.waitForLoadState("networkidle");
-        const generalDialog = targetPage.getByRole("dialog", {
-          name: "New Event",
-        });
-        const titleField = generalDialog.getByLabel("Title");
-        await titleField.evaluate((el) => {
-          const marker = window.document.createElement("span");
-          el.parentElement.appendChild(marker);
-          el.addEventListener(
-            "blur",
-            () => {
-              marker.remove();
-            },
-            { once: true },
-          );
-        });
-        await titleField.focus();
-        await targetPage.keyboard.press(key);
-        await expectFocusedControl({ id: "event-new-description" });
-
-        // Day field outside a dialog (no tabindex="-1" dialog wrapper).
-        await targetPage.evaluate(() => {
-          window.document
-            .querySelector(".ReactModal__Content")
-            .removeAttribute("tabindex");
-        });
-        const plainDay = targetPage.getByLabel("Day", { exact: true });
-        const plainGrid = targetPage.getByRole("grid");
-        await plainDay.focus();
-        await targetPage.keyboard.press("Enter");
-        await expect(plainGrid).toBeVisible();
-        await targetPage.keyboard.press(key);
-        await expect(plainGrid).toBeHidden();
-        await expectFocusedControl({ id: "event-new-start-time" });
-
-        await plainDay.click();
-        await expect(plainGrid).toBeVisible();
-        await targetPage.keyboard.press(prevKey);
-        await expect(plainGrid).toBeHidden();
-        await expectFocusedControl({ id: "event-new-description" });
-      }
-
       const key = nextKey(page);
       const prevKey = key === "Alt+Tab" ? "Alt+Shift+Tab" : "Shift+Tab";
-      await runTabOutChecks(page, key, prevKey);
+      await runFormTabOutChecks(
+        page,
+        dayPickerTabOutForms.slice(0, 4),
+        key,
+        prevKey,
+      );
+    });
 
+    test("Tab and Shift+Tab out of an open Day picker go to the neighboring control on Guest Room forms, an all-disabled month, and outside a dialog", async ({
+      page,
+    }) => {
+      const key = nextKey(page);
+      const prevKey = key === "Alt+Tab" ? "Alt+Shift+Tab" : "Shift+Tab";
+      await runFormTabOutChecks(
+        page,
+        dayPickerTabOutForms.slice(4),
+        key,
+        prevKey,
+      );
+      await runExtraTabOutChecks(page, key, prevKey);
+    });
+
+    test("in iPad WebKit, Option+Tab out of an open Day picker goes to the neighboring control on Event and Common House forms", async ({
+      browser,
+    }, testInfo) => {
       // In WebKit with an iPad user agent, react-modal leaves Tab to
-      // WebKit itself (scopeTab.js excludes iPad). Run the same checks
-      // with Option+Tab so native WebKit Tab moves are covered too.
-      if (testInfo.project.name === "webkit") {
-        const ipadCtx = await browser.newContext({
-          userAgent: devices["iPad (gen 11)"].userAgent,
-        });
-        try {
-          const ipadPage = await ipadCtx.newPage();
-          await setupAuthenticatedPage(ipadPage, ipadCtx);
-          const ipadUa = await ipadPage.evaluate(
-            () => window.navigator.userAgent,
-          );
-          expect(ipadUa).toMatch(/\biPad\b/);
-          await runTabOutChecks(ipadPage, "Alt+Tab", "Alt+Shift+Tab");
-        } finally {
-          await ipadCtx.close();
-        }
-      }
+      // WebKit itself (scopeTab.js excludes iPad). Run the checks with
+      // Option+Tab so native WebKit Tab moves are covered too.
+      if (testInfo.project.name !== "webkit") return;
+      await withIpadWebKitPage(browser, (ipadPage) =>
+        runFormTabOutChecks(
+          ipadPage,
+          dayPickerTabOutForms.slice(0, 4),
+          "Alt+Tab",
+          "Alt+Shift+Tab",
+        ),
+      );
+    });
+
+    test("in iPad WebKit, Option+Tab out of an open Day picker goes to the neighboring control on Guest Room forms, an all-disabled month, and outside a dialog", async ({
+      browser,
+    }, testInfo) => {
+      if (testInfo.project.name !== "webkit") return;
+      await withIpadWebKitPage(browser, async (ipadPage) => {
+        await runFormTabOutChecks(
+          ipadPage,
+          dayPickerTabOutForms.slice(4),
+          "Alt+Tab",
+          "Alt+Shift+Tab",
+        );
+        await runExtraTabOutChecks(ipadPage, "Alt+Tab", "Alt+Shift+Tab");
+      });
     });
 
     test("clicking the Day field opens the picker on the first click after keyboard open and Tab out", async ({
@@ -1396,6 +1464,136 @@ test.describe("Form CRUD", () => {
         }
       }
       expect(wrappedBack).toBe(true);
+    });
+
+    test("Tab and Option+Tab move through an open Day picker and leave it at both ends, including from Next Month in an all-disabled month", async ({
+      page,
+    }, testInfo) => {
+      await page.clock.setFixedTime(FROZEN_NOW);
+      const isWebKit = testInfo.project.name === "webkit";
+      const keyPairs = isWebKit
+        ? [
+            { fwd: "Tab", bwd: "Shift+Tab" },
+            { fwd: "Alt+Tab", bwd: "Alt+Shift+Tab" },
+          ]
+        : [{ fwd: "Tab", bwd: "Shift+Tab" }];
+
+      const readState = () =>
+        page.evaluate(() => {
+          for (const animation of window.document.getAnimations()) {
+            const timing =
+              animation.effect && animation.effect.getComputedTiming();
+            if (timing && timing.endTime === Infinity) continue;
+            animation.finish();
+          }
+          const el = window.document.activeElement;
+          const s = el ? window.getComputedStyle(el) : null;
+          return {
+            id: el ? el.id : "",
+            ariaLabel: el ? el.getAttribute("aria-label") || "" : "",
+            inGrid: Boolean(el && el.closest('[role="grid"]')),
+            pickerOpen: Boolean(window.document.querySelector('[role="grid"]')),
+            outlineStyle: s ? s.outlineStyle : "",
+            outlineWidth: s ? s.outlineWidth : "",
+          };
+        });
+
+      const expectRing = (st, label) => {
+        expect(st.outlineStyle, `${label}: outlineStyle`).toBe("solid");
+        expect(st.outlineWidth, `${label}: outlineWidth`).toBe("3px");
+      };
+
+      for (const { fwd, bwd } of keyPairs) {
+        // 1. Open picker on normal month: step backward through every stop
+        // and leave to Description, then step forward through every stop and
+        // leave to Start Time.
+        await page.goto("/calendar/all/2026-01-15/events/new/");
+        await page.waitForLoadState("networkidle");
+        const dialog = page.getByRole("dialog", { name: "New Event" });
+        const dayField = dialog.getByLabel("Day", { exact: true });
+        const grid = dialog.getByRole("grid");
+
+        await dayField.focus();
+        await page.keyboard.press("Enter");
+        await expect(grid).toBeVisible();
+
+        await page.keyboard.press(bwd);
+        let st = await readState();
+        expect(st.ariaLabel).toBe("Go to the Next Month");
+        expect(st.pickerOpen).toBe(true);
+        expectRing(st, `${bwd} -> Next Month`);
+
+        await page.keyboard.press(bwd);
+        st = await readState();
+        expect(st.ariaLabel).toBe("Go to the Previous Month");
+        expect(st.pickerOpen).toBe(true);
+        expectRing(st, `${bwd} -> Previous Month`);
+
+        await page.keyboard.press(bwd);
+        st = await readState();
+        expect(st.id).toBe("event-new-day");
+        expect(st.pickerOpen).toBe(true);
+        expectRing(st, `${bwd} -> Day`);
+
+        await page.keyboard.press(bwd);
+        st = await readState();
+        expect(st.id).toBe("event-new-description");
+        expect(st.pickerOpen).toBe(false);
+        expectRing(st, `${bwd} -> Description`);
+
+        await dayField.focus();
+        await page.keyboard.press("Enter");
+        await expect(grid).toBeVisible();
+        await page.keyboard.press(bwd);
+        await page.keyboard.press(bwd);
+        await page.keyboard.press(bwd);
+
+        await page.keyboard.press(fwd);
+        st = await readState();
+        expect(st.ariaLabel).toBe("Go to the Previous Month");
+        expect(st.pickerOpen).toBe(true);
+        expectRing(st, `${fwd} -> Previous Month`);
+
+        await page.keyboard.press(fwd);
+        st = await readState();
+        expect(st.ariaLabel).toBe("Go to the Next Month");
+        expect(st.pickerOpen).toBe(true);
+        expectRing(st, `${fwd} -> Next Month`);
+
+        await page.keyboard.press(fwd);
+        st = await readState();
+        expect(st.inGrid).toBe(true);
+        expect(st.pickerOpen).toBe(true);
+        expectRing(st, `${fwd} -> active day`);
+
+        await page.keyboard.press(fwd);
+        st = await readState();
+        expect(st.id).toBe("event-new-start-time");
+        expect(st.pickerOpen).toBe(false);
+        expectRing(st, `${fwd} -> Start Time`);
+
+        // 2. All-disabled month (Dec 2015, outside the 10-year window):
+        // from Next Month, Tab and Option+Tab leave the picker to Start Time.
+        await page.goto("/calendar/all/2015-12-01/events/new/");
+        await page.waitForLoadState("networkidle");
+        const disabledDialog = page.getByRole("dialog", { name: "New Event" });
+        const disabledDay = disabledDialog.getByLabel("Day", { exact: true });
+        const disabledGrid = disabledDialog.getByRole("grid");
+        await disabledDay.focus();
+        await page.keyboard.press("Enter");
+        await expect(disabledGrid).toBeVisible();
+        await page.keyboard.press(fwd);
+        st = await readState();
+        expect(st.ariaLabel).toBe("Go to the Next Month");
+        expect(st.pickerOpen).toBe(true);
+        expectRing(st, `all-disabled ${fwd} -> Next Month`);
+
+        await page.keyboard.press(fwd);
+        st = await readState();
+        expect(st.id).toBe("event-new-start-time");
+        expect(st.pickerOpen).toBe(false);
+        expectRing(st, `all-disabled ${fwd} -> Start Time`);
+      }
     });
 
     test("clicking Delete, Start Time, or Day works on the first click after changing to a shorter month while scrolled to the end", async ({
@@ -3386,9 +3584,22 @@ test.describe("Form CRUD", () => {
 
       // Move focus to Delete and back to Cancel. The 3 px ring sits 2 px
       // outside the button (5 px on every side), so the button box
-      // expanded by 5 px must stay inside the dialog's visible clip box.
+      // expanded by 5 px must stay inside the dialog's visible clip box,
+      // and the ring itself must be drawn.
       const checkRingInside = async (btn, label) => {
         await expect(btn).toBeFocused();
+        const ring = await btn.evaluate((el) => {
+          for (const animation of window.document.getAnimations()) {
+            const timing =
+              animation.effect && animation.effect.getComputedTiming();
+            if (timing && timing.endTime === Infinity) continue;
+            animation.finish();
+          }
+          const s = window.getComputedStyle(el);
+          return { outlineStyle: s.outlineStyle, outlineWidth: s.outlineWidth };
+        });
+        expect(ring.outlineStyle, `${label} outlineStyle`).toBe("solid");
+        expect(ring.outlineWidth, `${label} outlineWidth`).toBe("3px");
         const r = await btn.boundingBox();
         expect(r, label).not.toBeNull();
         expect(r.y - 5, `${label} ring top`).toBeGreaterThanOrEqual(clip.top);
@@ -3401,22 +3612,1731 @@ test.describe("Form CRUD", () => {
         );
       };
 
-      if (page.context().browser().browserType().name() === "webkit") {
-        // In WebKit, Tab inside the delete confirm dialog escapes to the
-        // underlying edit modal because events/edit.jsx renders ConfirmModal
-        // inside the outer Modal tree (pre-existing at 89bebccf). Focus the
-        // buttons directly so WebKit still exercises focus-driven scrolling
-        // and scroll-margin-block inside the confirm dialog.
-        await deleteBtn.focus();
-        await checkRingInside(deleteBtn, "Delete (focused)");
-        await cancelBtn.focus();
-        await checkRingInside(cancelBtn, "Cancel (focused)");
-      } else {
+      await page.keyboard.press("Tab");
+      await checkRingInside(deleteBtn, "Delete (after Tab)");
+      await page.keyboard.press("Shift+Tab");
+      await checkRingInside(cancelBtn, "Cancel (after Shift+Tab)");
+    });
+  });
+
+  test.describe("Tab stays inside ConfirmModal over a calendar form (#335)", () => {
+    test.beforeEach(async ({ page, context }) => {
+      await setupAuthenticatedPage(page, context);
+    });
+
+    for (const form of [
+      {
+        name: "Edit Event",
+        url: "/calendar/all/2026-01-15/events/edit/70/",
+        readySelector: "#event-edit-title",
+        question: "Do you really want to delete this event?",
+        deleteUrl: /\/api\/v1\/events\/70\/delete(\?.*)?$/,
+        updateUrl: /\/api\/v1\/events\/70\/update(\?.*)?$/,
+      },
+      {
+        name: "Edit Common House Reservation",
+        url: "/calendar/all/2026-01-15/common-house-reservations/edit/70/",
+        readySelector: "#ch-edit-title",
+        question: "Do you really want to delete this reservation?",
+        deleteUrl: /\/api\/v1\/common-house-reservations\/70\/delete(\?.*)?$/,
+        updateUrl: /\/api\/v1\/common-house-reservations\/70\/update(\?.*)?$/,
+      },
+      {
+        name: "Edit Guest Room Reservation",
+        url: "/calendar/all/2026-01-15/guest-room-reservations/edit/70/",
+        readySelector: "#guest-room-edit-host",
+        question: "Do you really want to delete this reservation?",
+        deleteUrl: /\/api\/v1\/guest-room-reservations\/70\/delete(\?.*)?$/,
+        updateUrl: /\/api\/v1\/guest-room-reservations\/70\/update(\?.*)?$/,
+      },
+    ]) {
+      test(`Tab, Shift+Tab, and typing stay inside the Delete question on ${form.name}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        let deleteCalled = false;
+        let updateCalled = false;
+        await page.route(form.deleteUrl, (route) => {
+          if (route.request().method() === "DELETE") {
+            deleteCalled = true;
+            return route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ message: "Deleted" }),
+            });
+          }
+          return route.fallback();
+        });
+        await page.route(form.updateUrl, (route) => {
+          if (route.request().method() === "PATCH") {
+            updateCalled = true;
+            return route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ message: "Updated" }),
+            });
+          }
+          return route.fallback();
+        });
+
+        await page.goto(form.url);
+        await page.waitForLoadState("networkidle");
+        const editModal = page
+          .locator(".ReactModal__Content--after-open")
+          .first();
+        const readyField = editModal.locator(form.readySelector);
+        await expect(readyField).toBeVisible({ timeout: 10000 });
+        await expect(readyField).not.toHaveValue("", { timeout: 10000 });
+        const initialValue = await readyField.inputValue();
+
+        const outerDeleteBtn = editModal.getByRole("button", {
+          name: "Delete",
+        });
+        await outerDeleteBtn.click();
+        const confirmDialog = page.locator(".ReactModal__Content").last();
+        await expect(confirmDialog).toContainText(form.question, {
+          timeout: 5000,
+        });
+
+        const cancelBtn = confirmDialog.getByRole("button", { name: "Cancel" });
+        const deleteBtn = confirmDialog.getByRole("button", { name: "Delete" });
+        await expect(cancelBtn).toBeFocused();
+
+        // Forward and backward Tab must move only between Cancel and
+        // Delete inside the confirm dialog. WebKit also supports Option+Tab
+        // (Alt+Tab); on Linux Chromium, Alt+Tab is the OS window switcher
+        // and does not move focus inside a page.
+        const isWebKit =
+          page.context().browser().browserType().name() === "webkit";
+        const tabKeys = isWebKit
+          ? ["Tab", "Alt+Tab", "Shift+Tab", "Alt+Shift+Tab"]
+          : ["Tab", "Shift+Tab"];
+        for (const key of tabKeys) {
+          await page.keyboard.press(key);
+          await expect(deleteBtn, `${form.name}: 1st ${key}`).toBeFocused();
+          await page.keyboard.press(key);
+          await expect(cancelBtn, `${form.name}: 2nd ${key}`).toBeFocused();
+        }
+
+        // Tab then type a letter (and Tab again then type): no field of
+        // the form behind the question changes.
         await page.keyboard.press("Tab");
-        await checkRingInside(deleteBtn, "Delete (after Tab)");
+        await expect(deleteBtn).toBeFocused();
+        await page.keyboard.type("X");
+        await page.keyboard.press("Tab");
+        await expect(cancelBtn).toBeFocused();
+        await page.keyboard.type("X");
+        await expect(readyField).toHaveValue(initialValue);
+
+        // Enter on Cancel closes only the confirm dialog; the outer form
+        // stays open and its own Tab and Escape keys still work.
+        await page.keyboard.press("Enter");
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(1);
+        await expect(readyField).toBeVisible();
+        await page.keyboard.press("Tab");
+        await expect(
+          editModal.getByRole("button", { name: "Close" }),
+        ).toBeFocused();
+
+        // Reopen, close with Escape, and confirm the outer form's Escape
+        // still closes the outer form.
+        await outerDeleteBtn.click();
+        await expect(cancelBtn).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(1);
+        await page.keyboard.press("Escape");
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(0);
+
+        // Reopen form, Shift+Tab from Cancel to Delete, and press Enter
+        // after 450 ms: the delete request is sent and no update request is.
+        await page.goto(form.url);
+        await page.waitForLoadState("networkidle");
+        await expect(readyField).not.toHaveValue("", { timeout: 10000 });
+        await outerDeleteBtn.click();
+        await expect(cancelBtn).toBeFocused();
         await page.keyboard.press("Shift+Tab");
-        await checkRingInside(cancelBtn, "Cancel (after Shift+Tab)");
+        await expect(deleteBtn).toBeFocused();
+        await page.clock.fastForward(450);
+        await page.keyboard.press("Enter");
+        await expect.poll(() => deleteCalled, { timeout: 5000 }).toBe(true);
+        expect(updateCalled).toBe(false);
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(0);
+      });
+    }
+
+    test("all four kinds of Tab stay inside Discard your changes?", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.clock.setFixedTime(FROZEN_NOW);
+
+      await page.goto("/calendar/all/2026-01-15/events/new/");
+      await page.waitForLoadState("networkidle");
+      const titleField = page.getByLabel("Title");
+      await titleField.fill("Board Games");
+      await page.keyboard.press("Escape");
+
+      const confirmDialog = page.locator(".ReactModal__Content").last();
+      await expect(confirmDialog).toContainText("Discard your changes?", {
+        timeout: 5000,
+      });
+      const keepBtn = confirmDialog.getByRole("button", {
+        name: "Keep editing",
+      });
+      const discardBtn = confirmDialog.getByRole("button", { name: "Discard" });
+      await expect(keepBtn).toBeFocused();
+
+      const isWebKit =
+        page.context().browser().browserType().name() === "webkit";
+      const tabKeys = isWebKit
+        ? ["Tab", "Alt+Tab", "Shift+Tab", "Alt+Shift+Tab"]
+        : ["Tab", "Shift+Tab"];
+      for (const key of tabKeys) {
+        await page.keyboard.press(key);
+        await expect(discardBtn, `Discard: 1st ${key}`).toBeFocused();
+        await page.keyboard.press(key);
+        await expect(keepBtn, `Discard: 2nd ${key}`).toBeFocused();
       }
+
+      // Typing does not reach the form behind the question.
+      await page.keyboard.press("Tab");
+      await page.keyboard.type("Z");
+      await expect(titleField).toHaveValue("Board Games");
+
+      // Shift+Tab to Keep editing -> Enter closes only Discard question.
+      await page.keyboard.press("Shift+Tab");
+      await expect(keepBtn).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(page.locator(".ReactModal__Content")).toHaveCount(1);
+      await expect(titleField).toBeFocused();
+    });
+  });
+
+  test.describe("Dialog focus return, ring, and Tab from dialog (#326, #327, #328)", () => {
+    function readActiveStyle(page) {
+      return page.evaluate(() => {
+        for (const animation of window.document.getAnimations()) {
+          const timing =
+            animation.effect && animation.effect.getComputedTiming();
+          if (timing && timing.endTime === Infinity) continue;
+          animation.finish();
+        }
+        const el = window.document.activeElement;
+        const s = el ? window.getComputedStyle(el) : null;
+        return {
+          tag: el ? el.tagName : null,
+          id: el ? el.id : "",
+          type: el ? el.getAttribute("type") || "" : "",
+          ariaLabel: el ? el.getAttribute("aria-label") || "" : "",
+          text: el ? (el.textContent || "").trim() : "",
+          isDialog: Boolean(el && el.classList.contains("ReactModal__Content")),
+          isBody: el === window.document.body,
+          outlineStyle: s ? s.outlineStyle : "",
+          outlineWidth: s ? s.outlineWidth : "",
+        };
+      });
+    }
+
+    test.describe("page-wide focus return (#326)", () => {
+      test.use({ allowedConsoleErrors: httpFailurePattern });
+
+      test("removing a focused toast Dismiss or banner button returns focus to the topmost dialog so Escape closes it", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        // Show a real toast by refusing a sign-up request on the meal page.
+        await page.route("**/api/v1/meals/*/residents/2*", (route) =>
+          route.fulfill({
+            status: 409,
+            contentType: "application/json",
+            body: JSON.stringify({ message: "Conflict on meal" }),
+          }),
+        );
+        // Show the new-version banner after 5 minutes on the fake clock.
+        await page.route("**/.vite/manifest.json", (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              "index.html": {
+                isEntry: true,
+                file: "vite-assets/index-NEWBUILD.js",
+              },
+            }),
+          }),
+        );
+
+        await page.clock.install({ time: FROZEN_NOW });
+        await page.goto("/meals/42/edit/");
+        await expect(
+          page.getByRole("cell", { name: "B - Bob Johnson", exact: true }),
+        ).toBeVisible({ timeout: 10000 });
+
+        // 1. Meal History dialog (date_box.jsx) with a real toast Dismiss button.
+        await page
+          .getByRole("cell", { name: "B - Bob Johnson", exact: true })
+          .click();
+        await expect(page.locator(".toast__dismiss")).toBeVisible();
+
+        await page.getByRole("button", { name: "history" }).click();
+        const historyDialog = page.getByRole("dialog", {
+          name: "Meal History",
+        });
+        await expect(historyDialog).toBeVisible();
+
+        await page.evaluate(() => {
+          window.document.querySelector(".toast__dismiss").focus();
+        });
+        await expect(page.locator(".toast__dismiss")).toBeFocused();
+        await page.evaluate(() => {
+          window.document.querySelector(".toast__dismiss").click();
+        });
+        await expect(page.locator(".toast__dismiss")).toHaveCount(0);
+        await expect(historyDialog).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(historyDialog).toHaveCount(0);
+
+        // 2. New Event dialog with a real toast Dismiss button.
+        await page
+          .getByRole("cell", { name: "B - Bob Johnson", exact: true })
+          .click();
+        await expect(page.locator(".toast__dismiss")).toBeVisible();
+        await page.getByRole("button", { name: "Calendar" }).click();
+        await expect(page.locator(".rbc-calendar")).toBeVisible({
+          timeout: 10000,
+        });
+        await page.getByRole("button", { name: "Event", exact: true }).click();
+        const newEventDialog = page.getByRole("dialog", { name: "New Event" });
+        await expect(newEventDialog).toBeVisible();
+
+        await page.evaluate(() => {
+          window.document.querySelector(".toast__dismiss").focus();
+        });
+        await expect(page.locator(".toast__dismiss")).toBeFocused();
+        await page.evaluate(() => {
+          window.document.querySelector(".toast__dismiss").click();
+        });
+        await expect(page.locator(".toast__dismiss")).toHaveCount(0);
+        await expect(newEventDialog).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(newEventDialog).toHaveCount(0);
+
+        // 3. New Event dialog with a real banner button removed.
+        await page.clock.fastForward(5 * 60 * 1000 + 1000);
+        await expect(page.locator(".app-banner--info")).toBeVisible({
+          timeout: 10000,
+        });
+        await page.getByRole("button", { name: "Event", exact: true }).click();
+        await expect(newEventDialog).toBeVisible();
+
+        await page.evaluate(() => {
+          window.document.querySelector(".app-banner__button").focus();
+        });
+        await expect(page.locator(".app-banner__button")).toBeFocused();
+        await page.evaluate(() => {
+          window.document.querySelector(".app-banner").remove();
+        });
+        await expect(newEventDialog).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(newEventDialog).toHaveCount(0);
+
+        // 4. Delete ConfirmModal on top of Edit Event: removing a focused
+        // toast puts focus on the ConfirmModal, not the form underneath,
+        // and Escape closes only the ConfirmModal.
+        await page.goto("/meals/42/edit/");
+        await expect(
+          page.getByRole("cell", { name: "B - Bob Johnson", exact: true }),
+        ).toBeVisible({ timeout: 10000 });
+        await page
+          .getByRole("cell", { name: "B - Bob Johnson", exact: true })
+          .click();
+        await expect(page.locator(".toast__dismiss")).toBeVisible();
+        await page.getByRole("button", { name: "Calendar" }).click();
+        await expect(page.locator(".rbc-calendar")).toBeVisible({
+          timeout: 10000,
+        });
+        await page
+          .locator(".rbc-event a[href*='/events/edit/']")
+          .first()
+          .click();
+        const editDialog = page.getByRole("dialog", { name: "Edit Event" });
+        await expect(editDialog.locator("#event-edit-title")).not.toHaveValue(
+          "",
+          { timeout: 10000 },
+        );
+        await editDialog.getByRole("button", { name: "Delete" }).click();
+        const confirmDialog = page.locator(".ReactModal__Content").last();
+        await expect(confirmDialog).toContainText(
+          "Do you really want to delete this event?",
+        );
+
+        await page.evaluate(() => {
+          window.document.querySelector(".toast__dismiss").focus();
+        });
+        await expect(page.locator(".toast__dismiss")).toBeFocused();
+        await page.evaluate(() => {
+          window.document.querySelector(".toast__dismiss").click();
+        });
+        await expect(confirmDialog).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(1);
+        await expect(editDialog).toBeVisible();
+      });
+
+      test("closing ConfirmModal returns focus directly to the opener or form dialog without moving through the wrong dialog", async ({
+        page,
+        context,
+      }, testInfo) => {
+        await setupAuthenticatedPage(page, context);
+        let releaseDelete;
+        let markDeleteRequested;
+        const deleteRequested = new Promise((resolve) => {
+          markDeleteRequested = resolve;
+        });
+        await page.route(
+          /\/api\/v1\/events\/70\/delete(\?.*)?$/,
+          async (route) => {
+            markDeleteRequested();
+            await new Promise((resolve) => {
+              releaseDelete = resolve;
+            });
+            await route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ message: "Deleted" }),
+            });
+          },
+        );
+
+        await page.clock.setFixedTime(FROZEN_NOW);
+        await page.goto("/calendar/all/2026-01-15/events/edit/70/");
+        await page.waitForLoadState("networkidle");
+
+        const editDialog = page.getByRole("dialog", { name: "Edit Event" });
+        await expect(editDialog.locator("#event-edit-title")).not.toHaveValue(
+          "",
+          { timeout: 10000 },
+        );
+        const outerDeleteBtn = editDialog.getByRole("button", {
+          name: "Delete",
+        });
+
+        const startRecordingFocusIn = () =>
+          page.evaluate(() => {
+            window.__recordedFocusIn = [];
+            window.__focusInListener = (e) => {
+              const el = e.target;
+              window.__recordedFocusIn.push({
+                tag: el.tagName,
+                text: (el.textContent || "").trim().slice(0, 40),
+                isDialog: el.classList.contains("ReactModal__Content"),
+                isConfirmDialog: el.getAttribute("data-confirm") === "true",
+                ariaLabel: el.getAttribute("aria-label") || "",
+              });
+            };
+            window.document.addEventListener(
+              "focusin",
+              window.__focusInListener,
+              true,
+            );
+          });
+
+        const stopRecordingFocusIn = () =>
+          page.evaluate(() => {
+            window.document.removeEventListener(
+              "focusin",
+              window.__focusInListener,
+              true,
+            );
+            return window.__recordedFocusIn;
+          });
+
+        // Open Delete via keyboard so outerDeleteBtn has focus when
+        // ConfirmModal opens in both Chromium and WebKit.
+        const openDeleteWithKeyboard = async () => {
+          await outerDeleteBtn.focus();
+          await page.keyboard.press("Enter");
+          await expect(cancelBtn).toBeFocused();
+        };
+
+        // 1. Cancel via Enter on Delete confirm -> 1 focusin (outer Delete).
+        const confirmDialog = page.locator(".ReactModal__Content").last();
+        const cancelBtn = confirmDialog.getByRole("button", { name: "Cancel" });
+        await openDeleteWithKeyboard();
+        await startRecordingFocusIn();
+        await page.keyboard.press("Enter");
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(1);
+        await expect(outerDeleteBtn).toBeFocused();
+        let events = await stopRecordingFocusIn();
+        expect(events).toHaveLength(1);
+        expect(events[0].tag).toBe("BUTTON");
+        expect(events[0].text).toBe("Delete");
+
+        // 2. Cancel via a 50ms held mouse press on Delete confirm, recorded
+        // from before the press. In Chromium, focus stays on Cancel during
+        // mousedown and moves straight to outer Delete on click (1 event).
+        // In WebKit, mousedown blurs Cancel to body, watchDialogFocus puts
+        // focus on the confirm dialog itself before mouseup, and click then
+        // moves focus straight to outer Delete (2 events, never via the
+        // form's dialog underneath).
+        await openDeleteWithKeyboard();
+        await startRecordingFocusIn();
+        await cancelBtn.click({ delay: 50 });
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(1);
+        await expect(outerDeleteBtn).toBeFocused();
+        events = await stopRecordingFocusIn();
+        if (
+          testInfo.project.name === "webkit" &&
+          process.platform === "darwin"
+        ) {
+          expect(events).toHaveLength(2);
+          expect(events[0].isConfirmDialog).toBe(true);
+          expect(events[1].tag).toBe("BUTTON");
+          expect(events[1].text).toBe("Delete");
+        } else {
+          expect(events).toHaveLength(1);
+          expect(events[0].tag).toBe("BUTTON");
+          expect(events[0].text).toBe("Delete");
+        }
+
+        // 3. Escape on Delete confirm -> 1 focusin (outer Delete).
+        await openDeleteWithKeyboard();
+        await startRecordingFocusIn();
+        await page.keyboard.press("Escape");
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(1);
+        await expect(outerDeleteBtn).toBeFocused();
+        events = await stopRecordingFocusIn();
+        expect(events).toHaveLength(1);
+        expect(events[0].tag).toBe("BUTTON");
+        expect(events[0].text).toBe("Delete");
+
+        // 4. Yes (Delete) via keyboard -> outer Delete turns disabled, so
+        // focus goes in 1 focusin straight to the form's dialog.
+        await openDeleteWithKeyboard();
+        await page.keyboard.press("Tab");
+        await expect(
+          confirmDialog.getByRole("button", { name: "Delete" }),
+        ).toBeFocused();
+        await page.clock.fastForward(450);
+        await startRecordingFocusIn();
+        await page.keyboard.press("Enter");
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(1);
+        await expect(editDialog).toBeFocused();
+        events = await stopRecordingFocusIn();
+        expect(events).toHaveLength(1);
+        expect(events[0].isDialog).toBe(true);
+        await deleteRequested;
+        releaseDelete();
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(0);
+
+        // 5. Keep editing and Escape on Discard confirm -> 1 focusin
+        // straight to the dirty Title field (never via New Event dialog).
+        const eventOpener = page.getByRole("button", {
+          name: "Event",
+          exact: true,
+        });
+        await eventOpener.focus();
+        await page.keyboard.press("Enter");
+        const newEventDialog = page.getByRole("dialog", { name: "New Event" });
+        const titleField = newEventDialog.getByLabel("Title");
+        await titleField.fill("Board Games");
+        await page.keyboard.press("Escape");
+        const discardDialog = page.locator(".ReactModal__Content").last();
+        await expect(
+          discardDialog.getByRole("button", { name: "Keep editing" }),
+        ).toBeFocused();
+        await startRecordingFocusIn();
+        await page.keyboard.press("Enter");
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(1);
+        await expect(titleField).toBeFocused();
+        events = await stopRecordingFocusIn();
+        expect(events).toHaveLength(1);
+        expect(events[0].tag).toBe("INPUT");
+
+        await page.keyboard.press("Escape");
+        await expect(
+          discardDialog.getByRole("button", { name: "Keep editing" }),
+        ).toBeFocused();
+        await startRecordingFocusIn();
+        await page.keyboard.press("Escape");
+        await expect(page.locator(".ReactModal__Content")).toHaveCount(1);
+        await expect(titleField).toBeFocused();
+        events = await stopRecordingFocusIn();
+        expect(events).toHaveLength(1);
+        expect(events[0].tag).toBe("INPUT");
+      });
+    });
+
+    test.describe("focus ring after keys in dialogs (#327)", () => {
+      async function expectDialogRing(page, label) {
+        const st = await readActiveStyle(page);
+        expect(st.isBody, `${label}: not body`).toBe(false);
+        expect(st.isDialog, `${label}: not dialog`).toBe(false);
+        expect(st.outlineStyle, `${label}: outlineStyle`).toBe("solid");
+        expect(st.outlineWidth, `${label}: outlineWidth`).toBe("3px");
+        return st;
+      }
+
+      async function checkCalendarFormRings(page, forms) {
+        const isWebKit =
+          page.context().browser().browserType().name() === "webkit";
+        const backwardKeys = isWebKit
+          ? ["Shift+Tab", "Alt+Shift+Tab"]
+          : ["Shift+Tab"];
+
+        for (const form of forms) {
+          await page.goto(form.url);
+          await page.waitForLoadState("networkidle");
+          const dialog = page
+            .locator(".ReactModal__Content--after-open")
+            .first();
+          const field = dialog.locator(form.field);
+          await expect(field).toBeVisible({ timeout: 10000 });
+          const close = dialog.getByRole("button", { name: "Close" });
+          for (const key of backwardKeys) {
+            await field.click();
+            // Press the backward key until Close has focus (1 or 2 presses).
+            for (let i = 0; i < 4; i++) {
+              await page.keyboard.press(key);
+              const st = await expectDialogRing(
+                page,
+                `${form.name} step ${i} via ${key}`,
+              );
+              if (st.ariaLabel === "Close") break;
+            }
+            await expect(close).toBeFocused();
+          }
+          if (form.checkbox) {
+            // Press Shift+Tab from the bottom button to the checkbox.
+            await field.click();
+            await page.keyboard.press("Shift+Tab");
+            for (let i = 0; i < 6; i++) {
+              await page.keyboard.press("Shift+Tab");
+              const st = await expectDialogRing(
+                page,
+                `${form.name} backward to checkbox`,
+              );
+              if (st.id === form.checkbox.slice(1)) break;
+            }
+            await expect(dialog.locator(form.checkbox)).toBeFocused();
+            await expect(dialog).toHaveAttribute("data-keyboard-focus", "true");
+            // Toggle the checkbox so the form is dirty, then click Close
+            // (sends no request, keeps the dialog open behind Discard) and
+            // confirm the click clears data-keyboard-focus and draws no ring.
+            await page.keyboard.press(" ");
+            await close.click();
+            const discard = page.locator(".ReactModal__Content").last();
+            await expect(
+              discard.getByRole("button", { name: "Keep editing" }),
+            ).toBeFocused();
+            await expect(dialog).not.toHaveAttribute("data-keyboard-focus");
+            await expect(discard).not.toHaveAttribute("data-keyboard-focus");
+            expect(
+              (await readActiveStyle(page)).outlineStyle,
+              `${form.name}: clicking Close clears ring`,
+            ).toBe("none");
+          }
+        }
+      }
+
+      test("New Event: Tab keys after a mouse click show the 3px ring on buttons, checkboxes, selects, switches, and pretty-checkboxes, and clicking clears it", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        // The case of issue #327, and all 4 Tab keys on button, checkbox, select
+        // in New Event, plus clicking clears the ring.
+        await page.goto("/calendar/all/2026-01-15/events/new/");
+        await page.waitForLoadState("networkidle");
+        const newEvent = page.getByRole("dialog", { name: "New Event" });
+        const titleField = newEvent.getByLabel("Title");
+        const closeBtn = newEvent.getByRole("button", { name: "Close" });
+        const allDay = newEvent.getByLabel("All Day");
+        const startTime = newEvent.getByLabel("Start Time");
+        const createBtn = newEvent.getByRole("button", { name: "Create" });
+
+        const isWebKit =
+          page.context().browser().browserType().name() === "webkit";
+        const forwardKeys = isWebKit ? ["Tab", "Alt+Tab"] : ["Tab"];
+        const backwardKeys = isWebKit
+          ? ["Shift+Tab", "Alt+Shift+Tab"]
+          : ["Shift+Tab"];
+
+        // Shift+Tab (and Option+Shift+Tab in WebKit) onto Close button
+        // after clicking Title.
+        for (const key of backwardKeys) {
+          await titleField.click();
+          await page.keyboard.press(key);
+          await expect(closeBtn).toBeFocused();
+          await expectDialogRing(page, `New Event Close via ${key}`);
+        }
+
+        // Shift+Tab (and Option+Shift+Tab in WebKit) onto Close, Create,
+        // and All Day checkbox after clicking Title.
+        for (const key of backwardKeys) {
+          await titleField.click();
+          // Shift+Tab from Title -> Close -> Create -> All Day.
+          await page.keyboard.press(key);
+          await expect(closeBtn).toBeFocused();
+          await expectDialogRing(page, `New Event Close via ${key}`);
+          await page.keyboard.press(key);
+          await expect(createBtn).toBeFocused();
+          await expectDialogRing(page, `New Event Create via ${key}`);
+          await page.keyboard.press(key);
+          await expect(allDay).toBeFocused();
+          await expectDialogRing(page, `New Event All Day via ${key}`);
+        }
+
+        // Tab (and Option+Tab in WebKit) onto Start Time (<select>),
+        // End Time (<select>), All Day (checkbox), and Create (button)
+        // after clicking Description.
+        for (const key of forwardKeys) {
+          await newEvent.getByLabel("Description").click();
+          await page.keyboard.press(key); // Day
+          await page.keyboard.press(key); // Start Time
+          await expect(startTime).toBeFocused();
+          await expectDialogRing(page, `New Event Start Time via ${key}`);
+          await page.keyboard.press(key); // End Time
+          await page.keyboard.press(key); // All Day
+          await expect(allDay).toBeFocused();
+          await expectDialogRing(page, `New Event All Day via ${key}`);
+          await page.keyboard.press(key); // Create
+          await expect(createBtn).toBeFocused();
+          await expectDialogRing(page, `New Event Create via ${key}`);
+        }
+
+        // Clicking a checkbox after keyboard navigation (moving focus off
+        // Create by mouse click) clears the mark and shows no ring on the
+        // checkbox; clicking Title still shows the ring.
+        await expect(newEvent).toHaveAttribute("data-keyboard-focus", "true");
+        await allDay.click();
+        await expect(newEvent).not.toHaveAttribute("data-keyboard-focus");
+        const afterCheckboxClick = await allDay.evaluate((el) => {
+          const s = window.getComputedStyle(el);
+          return { outlineStyle: s.outlineStyle };
+        });
+        expect(afterCheckboxClick.outlineStyle).toBe("none");
+
+        await titleField.click();
+        await expect(newEvent).not.toHaveAttribute("data-keyboard-focus");
+        await expectDialogRing(page, "Title keeps ring after mouse click");
+
+        // Dialog itself and any [tabindex="-1"] child inside it never show
+        // an outline even with data-keyboard-focus set.
+        await page.keyboard.press("Shift+Tab");
+        await expect(newEvent).toHaveAttribute("data-keyboard-focus", "true");
+        const minusOneOutlines = await page.evaluate(() => {
+          const dialog = window.document.querySelector(".ReactModal__Content");
+          dialog.focus();
+          const dialogOutline = window.getComputedStyle(dialog).outlineStyle;
+          const marker = window.document.createElement("div");
+          marker.tabIndex = -1;
+          dialog.appendChild(marker);
+          marker.focus();
+          const childOutline = window.getComputedStyle(marker).outlineStyle;
+          marker.remove();
+          return { dialogOutline, childOutline };
+        });
+        expect(minusOneOutlines).toEqual({
+          dialogOutline: "none",
+          childOutline: "none",
+        });
+
+        // A .switch and a .pretty checkbox inside a dialog draw the 3px ring
+        // on label::before after Shift+Tab following a mouse click, and lose
+        // it on a mouse click.
+        const switchAndPretty = await page.evaluate(() => {
+          const dialog = window.document.querySelector(".ReactModal__Content");
+          const box = window.document.createElement("div");
+          box.id = "test-ring-controls";
+          box.innerHTML = `
+            <span class="switch">
+              <input id="test-dlg-switch" type="checkbox" class="switch" />
+              <label for="test-dlg-switch"></label>
+            </span>
+            <div class="pretty p-default p-round p-fill">
+              <input id="test-dlg-pretty" type="checkbox" />
+              <div class="state p-success"><label>1</label></div>
+            </div>
+            <input id="test-dlg-after" type="text" aria-label="After" />
+          `;
+          dialog.appendChild(box);
+          return true;
+        });
+        expect(switchAndPretty).toBe(true);
+        await page.locator("#test-dlg-after").click();
+        await page.keyboard.press("Shift+Tab");
+        await expect(page.locator("#test-dlg-pretty")).toBeFocused();
+        const prettyRing = await page.evaluate(() => {
+          const label = window.document.querySelector(
+            "#test-ring-controls .pretty .state label",
+          );
+          const s = window.getComputedStyle(label, "::before");
+          return { outlineStyle: s.outlineStyle, outlineWidth: s.outlineWidth };
+        });
+        expect(prettyRing).toEqual({
+          outlineStyle: "solid",
+          outlineWidth: "3px",
+        });
+        await page.keyboard.press("Shift+Tab");
+        await expect(page.locator("#test-dlg-switch")).toBeFocused();
+        const switchRing = await page.evaluate(() => {
+          const label = window.document.querySelector(
+            'label[for="test-dlg-switch"]',
+          );
+          const s = window.getComputedStyle(label, "::before");
+          return { outlineStyle: s.outlineStyle, outlineWidth: s.outlineWidth };
+        });
+        expect(switchRing).toEqual({
+          outlineStyle: "solid",
+          outlineWidth: "3px",
+        });
+        await page.locator('label[for="test-dlg-switch"]').click();
+        const switchAfterClick = await page.evaluate(() => {
+          const label = window.document.querySelector(
+            'label[for="test-dlg-switch"]',
+          );
+          return window.getComputedStyle(label, "::before").outlineStyle;
+        });
+        expect(switchAfterClick).toBe("none");
+      });
+
+      test("Edit Event and Common House dialogs: backward Tab after a mouse click shows the 3px ring and clicking Close clears it", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        await checkCalendarFormRings(page, [
+          {
+            name: "Edit Event",
+            url: "/calendar/all/2026-01-15/events/edit/70/",
+            field: "#event-edit-title",
+            checkbox: "#event-edit-all-day",
+          },
+          {
+            name: "New Common House Reservation",
+            url: "/calendar/all/2026-01-15/common-house-reservations/new/",
+            field: "#ch-new-title",
+          },
+          {
+            name: "Edit Common House Reservation",
+            url: "/calendar/all/2026-01-15/common-house-reservations/edit/70/",
+            field: "#ch-edit-title",
+          },
+        ]);
+      });
+
+      test("Guest Room and Profile dialogs: backward Tab after a mouse click shows the 3px ring and clicking Close clears it", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        await checkCalendarFormRings(page, [
+          {
+            name: "New Guest Room Reservation",
+            url: "/calendar/all/2026-01-15/guest-room-reservations/new/",
+            field: "#guest-room-new-day",
+          },
+          {
+            name: "Edit Guest Room Reservation",
+            url: "/calendar/all/2026-01-15/guest-room-reservations/edit/70/",
+            field: "#guest-room-edit-day",
+          },
+          {
+            name: "Your Profile",
+            url: "/calendar/all/2026-01-15/profile/edit/",
+            field: "#profile-name",
+            checkbox: "#profile-vegetarian",
+          },
+        ]);
+      });
+
+      test("Rotation, Delete and Discard ConfirmModals, and Reset Password: Tab keys after a mouse click show the 3px ring", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        const isWebKit =
+          page.context().browser().browserType().name() === "webkit";
+        const forwardKeys = isWebKit ? ["Tab", "Alt+Tab"] : ["Tab"];
+        const backwardKeys = isWebKit
+          ? ["Shift+Tab", "Alt+Shift+Tab"]
+          : ["Shift+Tab"];
+        const allTabKeys = [...forwardKeys, ...backwardKeys];
+
+        // Rotation dialog: clicking inside clears mark, Shift+Tab focuses
+        // the <div tabIndex={0}> with the 3px ring.
+        await page.goto("/calendar/all/2026-01-15/rotations/show/10/");
+        await page.waitForLoadState("networkidle");
+        const rotDialog = page.locator(".ReactModal__Content--after-open");
+        const rotBody = rotDialog.locator('[data-populated="true"]');
+        await expect(rotBody).toBeVisible({ timeout: 10000 });
+        await rotDialog.click({ position: { x: 5, y: 5 } });
+        await page.keyboard.press("Shift+Tab");
+        await expect(rotBody).toBeFocused();
+        await expectDialogRing(page, "Rotation body via Shift+Tab");
+
+        // Delete ConfirmModal: mouse click on Delete opens with Cancel
+        // focused and NO ring; Shift+Tab and Tab draw the 3px ring on both
+        // Delete and Cancel.
+        await page.goto("/calendar/all/2026-01-15/events/edit/70/");
+        await page.waitForLoadState("networkidle");
+        const editModal = page.locator(".ReactModal__Content").first();
+        await expect(editModal.locator("#event-edit-title")).not.toHaveValue(
+          "",
+          { timeout: 10000 },
+        );
+        await editModal.getByRole("button", { name: "Delete" }).click();
+        const delConfirm = page.locator(".ReactModal__Content").last();
+        const delCancel = delConfirm.getByRole("button", { name: "Cancel" });
+        const delConfirmBtn = delConfirm.getByRole("button", {
+          name: "Delete",
+        });
+        await expect(delCancel).toBeFocused();
+        await expect(delConfirm).not.toHaveAttribute("data-keyboard-focus");
+        expect((await readActiveStyle(page)).outlineStyle).toBe("none");
+
+        for (const key of allTabKeys) {
+          await page.keyboard.press(key);
+          await expect(delConfirmBtn).toBeFocused();
+          await expectDialogRing(page, `Delete ConfirmModal Delete via ${key}`);
+          await page.keyboard.press(key);
+          await expect(delCancel).toBeFocused();
+          await expectDialogRing(page, `Delete ConfirmModal Cancel via ${key}`);
+        }
+
+        // Discard ConfirmModal: click Close on dirty form -> Keep editing
+        // has no ring; Shift+Tab and Tab draw the ring.
+        await page.goto("/calendar/all/2026-01-15/events/new/");
+        await page.waitForLoadState("networkidle");
+        await page.getByLabel("Title").fill("Board Games");
+        await page.getByRole("button", { name: "Close" }).click();
+        const discardConfirm = page.locator(".ReactModal__Content").last();
+        const keepBtn = discardConfirm.getByRole("button", {
+          name: "Keep editing",
+        });
+        const discardBtn = discardConfirm.getByRole("button", {
+          name: "Discard",
+        });
+        await expect(keepBtn).toBeFocused();
+        await expect(discardConfirm).not.toHaveAttribute("data-keyboard-focus");
+        expect((await readActiveStyle(page)).outlineStyle).toBe("none");
+        await page.keyboard.press("Shift+Tab");
+        await expect(discardBtn).toBeFocused();
+        await expectDialogRing(
+          page,
+          "Discard ConfirmModal Discard via Shift+Tab",
+        );
+        await page.keyboard.press("Shift+Tab");
+        await expect(keepBtn).toBeFocused();
+        await expectDialogRing(
+          page,
+          "Discard ConfirmModal Keep editing via Shift+Tab",
+        );
+
+        // Reset Password dialog (signed out).
+        await context.clearCookies();
+        await stubPusher(page);
+        await disableIdleTimer(page);
+        await mockApi(page);
+        await page.goto("/reset-password#token=t");
+        await page.waitForLoadState("networkidle");
+        const pwDialog = page.getByRole("dialog", { name: "Reset Password" });
+        const pwInput = pwDialog.locator("#new-password");
+        const pwSubmit = pwDialog.getByRole("button", { name: "Submit" });
+        await expect(pwInput).toBeVisible({ timeout: 10000 });
+        for (const key of backwardKeys) {
+          await pwInput.click();
+          await page.keyboard.press(key);
+          await expect(pwSubmit).toBeFocused();
+          await expectDialogRing(page, `Reset Password Submit via ${key}`);
+        }
+      });
+
+      // Plain expected outline-style values recorded on b4024413 in
+      // scratch/run_probes.cjs (both macOS and Linux Docker) when focus
+      // stays on the clicked control.
+      const unmovedNavKeys = [
+        "ArrowUp",
+        "ArrowDown",
+        "ArrowLeft",
+        "ArrowRight",
+        "Home",
+        "End",
+        "PageUp",
+        "PageDown",
+      ];
+      const unmovedMods = ["", "Alt+", "Shift+", "Alt+Shift+"];
+
+      function expectedOutlineForNonText(isWebKit, mod, focusedOnClick) {
+        if (!focusedOnClick) return "none";
+        if (isWebKit) return mod === "" ? "solid" : "none";
+        return mod === "" || mod === "Shift+" ? "solid" : "none";
+      }
+
+      function readControlOutline(page, selector, isSwitch = false) {
+        return page.evaluate(
+          ({ sel, sw }) => {
+            const el = window.document.querySelector(sel);
+            const target = sw ? el.parentElement.querySelector("label") : el;
+            const style = sw
+              ? window.getComputedStyle(target, "::before")
+              : window.getComputedStyle(target);
+            return {
+              outlineStyle: style.outlineStyle,
+              same: window.document.activeElement === el,
+            };
+          },
+          { sel: selector, sw: isSwitch },
+        );
+      }
+
+      async function checkUnmovedKeys(
+        page,
+        label,
+        dialogLoc,
+        selector,
+        resetFn,
+        expectedFn,
+        { isSwitch = false, extraCombos = [] } = {},
+      ) {
+        for (const mod of unmovedMods) {
+          for (const key of unmovedNavKeys) {
+            const combo = mod + key;
+            await resetFn();
+            await page.keyboard.press(combo);
+            await expect(
+              dialogLoc,
+              `${label} + ${combo}: no mark`,
+            ).not.toHaveAttribute("data-keyboard-focus");
+            const st = await readControlOutline(page, selector, isSwitch);
+            expect(st.outlineStyle, `${label} + ${combo}: outlineStyle`).toBe(
+              expectedFn(mod, key),
+            );
+          }
+        }
+        for (const { combo, expected } of extraCombos) {
+          await resetFn();
+          await page.keyboard.press(combo);
+          await expect(
+            dialogLoc,
+            `${label} + ${combo}: no mark`,
+          ).not.toHaveAttribute("data-keyboard-focus");
+          const st = await readControlOutline(page, selector, isSwitch);
+          expect(st.outlineStyle, `${label} + ${combo}: outlineStyle`).toBe(
+            expected,
+          );
+        }
+      }
+
+      test("button: keys that do not move focus set no mark and look as they did before the dialog got its keyboard mark, and Enter on Delete draws the 3px ring", async ({
+        page,
+        context,
+      }, testInfo) => {
+        await setupAuthenticatedPage(page, context);
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        const isWebKit = testInfo.project.name === "webkit";
+        const isDarwin = process.platform === "darwin";
+
+        await page.goto("/calendar/all/2026-01-15/events/edit/70/");
+        await page.waitForLoadState("networkidle");
+        await expect(page.locator("#event-edit-title")).not.toHaveValue("", {
+          timeout: 10000,
+        });
+        const editHeading = page.getByRole("heading", { name: "Edit Event" });
+        const editDeleteBtn = page.getByRole("button", { name: "Delete" });
+        const confirmDialog = page.locator(
+          '.ReactModal__Content[data-confirm="true"]',
+        );
+        const confirmCancelSel =
+          '.ReactModal__Content[data-confirm="true"] button.button-light';
+        await checkUnmovedKeys(
+          page,
+          "button Cancel",
+          confirmDialog,
+          confirmCancelSel,
+          async () => {
+            if ((await confirmDialog.count()) > 0) {
+              await confirmDialog
+                .getByRole("button", { name: "Cancel" })
+                .click();
+            }
+            await editHeading.click();
+            await editDeleteBtn.click();
+            await expect(
+              confirmDialog.getByRole("button", { name: "Cancel" }),
+            ).toBeFocused();
+          },
+          (mod) => expectedOutlineForNonText(isWebKit, mod, true),
+          {
+            // On Linux Chromium, Alt+Tab does not move focus and b4024413
+            // drew no ring.
+            extraCombos:
+              !isWebKit && !isDarwin
+                ? [{ combo: "Alt+Tab", expected: "none" }]
+                : [],
+          },
+        );
+        await confirmDialog.getByRole("button", { name: "Cancel" }).click();
+
+        // Enter on Delete opens the question with focus on Cancel and the
+        // 3px solid focus ring.
+        await editDeleteBtn.focus();
+        await page.keyboard.press("Enter");
+        await expect(
+          confirmDialog.getByRole("button", { name: "Cancel" }),
+        ).toBeFocused();
+        const enterOpenStyle = await readActiveStyle(page);
+        expect(enterOpenStyle.outlineStyle).toBe("solid");
+        expect(enterOpenStyle.outlineWidth).toBe("3px");
+      });
+
+      test("checkbox: keys that do not move focus set no mark and look as they did before the dialog got its keyboard mark", async ({
+        page,
+        context,
+      }, testInfo) => {
+        await setupAuthenticatedPage(page, context);
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        const isWebKit = testInfo.project.name === "webkit";
+        const isDarwin = process.platform === "darwin";
+        const checkboxFocusedOnClick = !isWebKit || !isDarwin;
+
+        await page.goto("/calendar/all/2026-01-15/events/new/");
+        await page.waitForLoadState("networkidle");
+        const newEvent = page.getByRole("dialog", { name: "New Event" });
+        const newHeading = page.getByRole("heading", { name: "New Event" });
+        const allDay = page.locator("#event-new-all-day");
+
+        await checkUnmovedKeys(
+          page,
+          "checkbox All Day",
+          newEvent,
+          "#event-new-all-day",
+          async () => {
+            await newHeading.click();
+            await allDay.click();
+          },
+          (mod) =>
+            expectedOutlineForNonText(isWebKit, mod, checkboxFocusedOnClick),
+          {
+            extraCombos:
+              !isWebKit && !isDarwin
+                ? [{ combo: "Alt+Tab", expected: "none" }]
+                : [],
+          },
+        );
+      });
+
+      test("text field: keys that do not move focus set no mark and look as they did before the dialog got its keyboard mark", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        await page.goto("/calendar/all/2026-01-15/events/new/");
+        await page.waitForLoadState("networkidle");
+        const newEvent = page.getByRole("dialog", { name: "New Event" });
+        const newHeading = page.getByRole("heading", { name: "New Event" });
+
+        await checkUnmovedKeys(
+          page,
+          "text Title",
+          newEvent,
+          "#event-new-title",
+          async () => {
+            await newHeading.click();
+            await page.locator("#event-new-title").click();
+          },
+          () => "solid",
+        );
+      });
+
+      test("switch: keys that do not move focus set no mark and look as they did before the dialog got its keyboard mark", async ({
+        page,
+        context,
+      }, testInfo) => {
+        await setupAuthenticatedPage(page, context);
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        const isWebKit = testInfo.project.name === "webkit";
+        const isDarwin = process.platform === "darwin";
+        const checkboxFocusedOnClick = !isWebKit || !isDarwin;
+
+        await page.goto("/calendar/all/2026-01-15/events/new/");
+        await page.waitForLoadState("networkidle");
+        const newEvent = page.getByRole("dialog", { name: "New Event" });
+        const newHeading = page.getByRole("heading", { name: "New Event" });
+
+        await page.evaluate(() => {
+          const dlg = window.document.querySelector(".ReactModal__Content");
+          const wrap = window.document.createElement("span");
+          wrap.className = "switch";
+          wrap.innerHTML =
+            '<input id="r1-probe-switch" type="checkbox" class="switch" /><label for="r1-probe-switch"></label>';
+          dlg.appendChild(wrap);
+        });
+        await checkUnmovedKeys(
+          page,
+          "switch",
+          newEvent,
+          "#r1-probe-switch",
+          async () => {
+            await newHeading.click();
+            await page.locator('label[for="r1-probe-switch"]').click();
+          },
+          (mod) =>
+            expectedOutlineForNonText(isWebKit, mod, checkboxFocusedOnClick),
+          { isSwitch: true },
+        );
+      });
+
+      test("select: keys that do not move focus set no mark and look as they did before the dialog got its keyboard mark", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        await page.goto("/calendar/all/2026-01-15/events/new/");
+        await page.waitForLoadState("networkidle");
+        const newEvent = page.getByRole("dialog", { name: "New Event" });
+        const newHeading = page.getByRole("heading", { name: "New Event" });
+
+        await checkUnmovedKeys(
+          page,
+          "select Start Time",
+          newEvent,
+          "#event-new-start-time",
+          async () => {
+            await newHeading.click();
+            await page.locator('label[for="event-new-start-time"]').click();
+          },
+          () => "solid",
+        );
+      });
+
+      test("rotation list: keys that do not move focus set no mark and look as they did before the dialog got its keyboard mark", async ({
+        page,
+        context,
+      }, testInfo) => {
+        await setupAuthenticatedPage(page, context);
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        const isWebKit = testInfo.project.name === "webkit";
+
+        // Rotation has one tabbable control (<div tabIndex={0}>), so Tab
+        // variants leave focus on it too.
+        await page.goto("/calendar/all/2026-01-15/rotations/show/10/");
+        await page.waitForLoadState("networkidle");
+        const rotDialog = page.locator(".ReactModal__Content--after-open");
+        const rotBody = rotDialog.locator('[data-populated="true"]');
+        await expect(rotBody).toBeVisible({ timeout: 10000 });
+        await checkUnmovedKeys(
+          page,
+          "rotation list",
+          rotDialog,
+          '[data-populated="true"]',
+          async () => {
+            await rotDialog.click({ position: { x: 5, y: 5 } });
+            await rotBody.click();
+          },
+          (mod) => expectedOutlineForNonText(isWebKit, mod, true),
+          {
+            extraCombos: [
+              { combo: "Tab", expected: "solid" },
+              {
+                combo: "Shift+Tab",
+                expected: isWebKit ? "none" : "solid",
+              },
+              { combo: "Alt+Tab", expected: "none" },
+              { combo: "Alt+Shift+Tab", expected: "none" },
+            ],
+          },
+        );
+      });
+
+      test("Day picker: Alt+ArrowDown from Next Month moves focus to a day and draws the 3px ring", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        await page.goto("/calendar/all/2026-01-15/events/new/");
+        await page.waitForLoadState("networkidle");
+        const newEvent = page.getByRole("dialog", { name: "New Event" });
+        await newEvent.getByLabel("Day", { exact: true }).click();
+        await newEvent
+          .getByRole("button", { name: "Go to the Next Month" })
+          .click();
+        await page.keyboard.press("Alt+ArrowDown");
+        const dayStyle = await readActiveStyle(page);
+        expect(dayStyle.tag).toBe("BUTTON");
+        expect(dayStyle.outlineStyle).toBe("solid");
+        expect(dayStyle.outlineWidth).toBe("3px");
+      });
+
+      test("closing Delete confirm by Escape or Cancel after clicking the question text marks Edit Event and shows the 3px ring on Delete", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        await page.goto("/calendar/all/2026-01-15/events/edit/70/");
+        await page.waitForLoadState("networkidle");
+        const editDialog = page.getByRole("dialog", { name: "Edit Event" });
+        await expect(editDialog.locator("#event-edit-title")).not.toHaveValue(
+          "",
+          { timeout: 10000 },
+        );
+
+        const deleteBtn = editDialog.getByRole("button", { name: "Delete" });
+        const confirmDialog = page.locator(
+          '.ReactModal__Content[data-confirm="true"]',
+        );
+
+        // Move focus to Delete via Tab (Shift+Tab then Tab) so Delete is the
+        // keyboard opener.
+        await deleteBtn.focus();
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Tab");
+        await expect(deleteBtn).toBeFocused();
+
+        // 1. Enter -> click question text (clears marks) -> Escape -> Delete
+        // gets focus with Edit Event marked and the 3px solid focus ring.
+        await page.keyboard.press("Enter");
+        await expect(confirmDialog).toBeVisible();
+        await confirmDialog.locator("p").first().click();
+        await expect(editDialog).not.toHaveAttribute("data-keyboard-focus");
+        await expect(confirmDialog).not.toHaveAttribute("data-keyboard-focus");
+
+        await page.keyboard.press("Escape");
+        await expect(confirmDialog).toBeHidden();
+        await expect(deleteBtn).toBeFocused();
+        await expect(editDialog).toHaveAttribute("data-keyboard-focus", "true");
+        const afterEscapeStyle = await readActiveStyle(page);
+        expect(afterEscapeStyle.outlineStyle).toBe("solid");
+        expect(afterEscapeStyle.outlineWidth).toBe("3px");
+
+        // 2. Enter -> click question text -> Tab to Cancel -> Enter -> Delete
+        // gets focus with Edit Event marked and the 3px solid focus ring.
+        await page.keyboard.press("Enter");
+        await expect(confirmDialog).toBeVisible();
+        await confirmDialog.locator("p").first().click();
+        await expect(editDialog).not.toHaveAttribute("data-keyboard-focus");
+
+        await page.keyboard.press("Tab");
+        await expect(
+          confirmDialog.getByRole("button", { name: "Cancel" }),
+        ).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(confirmDialog).toBeHidden();
+        await expect(deleteBtn).toBeFocused();
+        await expect(editDialog).toHaveAttribute("data-keyboard-focus", "true");
+        const afterCancelStyle = await readActiveStyle(page);
+        expect(afterCancelStyle.outlineStyle).toBe("solid");
+        expect(afterCancelStyle.outlineWidth).toBe("3px");
+      });
+    });
+
+    test.describe("Tab from the dialog itself (#328)", () => {
+      test.use({
+        allowedConsoleErrors: combinePatterns(
+          httpFailurePattern,
+          /Bad response from server/,
+        ),
+      });
+
+      test("Tab and Option+Tab from a focused dialog go to its first control with the ring after a 422 error and after page-wide focus return", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        let releaseCreate;
+        let markCreateRequested;
+        const createRequested = new Promise((resolve) => {
+          markCreateRequested = resolve;
+        });
+        await page.route(/\/api\/v1\/events(\?.*)?$/, async (route) => {
+          if (route.request().method() === "POST") {
+            markCreateRequested();
+            await new Promise((resolve) => {
+              releaseCreate = resolve;
+            });
+            return route.fulfill({
+              status: 422,
+              contentType: "application/json",
+              body: JSON.stringify({ errors: ["Title can't be blank"] }),
+            });
+          }
+          return route.fallback();
+        });
+        await page.route("**/api/v1/meals/*/residents/2*", (route) =>
+          route.fulfill({
+            status: 409,
+            contentType: "application/json",
+            body: JSON.stringify({ message: "Conflict on meal" }),
+          }),
+        );
+
+        await page.clock.setFixedTime(FROZEN_NOW);
+        await page.goto("/calendar/all/2026-01-15/events/new/");
+        await page.waitForLoadState("networkidle");
+
+        const dialog = page.getByRole("dialog", { name: "New Event" });
+        const closeBtn = dialog.getByRole("button", { name: "Close" });
+        const createBtn = dialog.getByRole("button", { name: "Create" });
+
+        // The exact case of #328: click Create with empty form -> Create turns
+        // disabled while the request runs so focus moves to the dialog ->
+        // 422 shows the error with focus still on the dialog itself -> one
+        // Tab goes to Close (not Title) with the 3px solid focus ring.
+        await createBtn.click();
+        await createRequested;
+        await expect(createBtn).toBeDisabled();
+        await expect(dialog).toBeFocused();
+        releaseCreate();
+        await expect(dialog.locator(".form-message")).toBeVisible();
+        await expect(createBtn).toBeEnabled();
+        await expect(dialog).toBeFocused();
+        expect((await readActiveStyle(page)).outlineStyle).toBe("none");
+
+        await page.keyboard.press("Tab");
+        await expect(closeBtn).toBeFocused();
+        let st = await readActiveStyle(page);
+        expect(st.outlineStyle).toBe("solid");
+        expect(st.outlineWidth).toBe("3px");
+
+        // Same with Option+Tab from the dialog itself.
+        await dialog.focus();
+        await page.keyboard.press("Alt+Tab");
+        await expect(closeBtn).toBeFocused();
+        st = await readActiveStyle(page);
+        expect(st.outlineStyle).toBe("solid");
+        expect(st.outlineWidth).toBe("3px");
+
+        // Shift+Tab from the dialog itself goes to the last control (Create)
+        // with the 3px solid focus ring.
+        await dialog.focus();
+        await page.keyboard.press("Shift+Tab");
+        await expect(createBtn).toBeFocused();
+        st = await readActiveStyle(page);
+        expect(st.outlineStyle).toBe("solid");
+        expect(st.outlineWidth).toBe("3px");
+
+        // One Tab after watchDialogFocus moved focus to the dialog (dismissing a toast
+        // outside the dialog).
+        await page.goto("/meals/42/edit/");
+        await expect(
+          page.getByRole("cell", { name: "B - Bob Johnson", exact: true }),
+        ).toBeVisible({ timeout: 10000 });
+        await page
+          .getByRole("cell", { name: "B - Bob Johnson", exact: true })
+          .click();
+        await expect(page.locator(".toast__dismiss")).toBeVisible();
+        await page.getByRole("button", { name: "Calendar" }).click();
+        await expect(page.locator(".rbc-calendar")).toBeVisible({
+          timeout: 10000,
+        });
+        await page.getByRole("button", { name: "Event", exact: true }).click();
+        await expect(dialog).toBeVisible();
+        await page.evaluate(() => {
+          window.document.querySelector(".toast__dismiss").focus();
+        });
+        await expect(page.locator(".toast__dismiss")).toBeFocused();
+        await page.evaluate(() => {
+          window.document.querySelector(".toast__dismiss").click();
+        });
+        await expect(dialog).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(closeBtn).toBeFocused();
+        st = await readActiveStyle(page);
+        expect(st.outlineStyle).toBe("solid");
+        expect(st.outlineWidth).toBe("3px");
+      });
+
+      async function checkDialogTabStops(
+        page,
+        label,
+        dialog,
+        firstLoc,
+        lastLoc,
+      ) {
+        // Bring the dialog to the focused state after a mouse press on
+        // lastLoc (dragged off into the dialog corner so no form submits
+        // or closes). That leaves WebKit's sequential focus starting point
+        // on lastLoc, the way a person clicking Create/Delete reaches it,
+        // so Tab fails in WebKit without the #328 fix.
+        const clickAndFocusDialog = async () => {
+          const lb = await lastLoc.boundingBox();
+          const db = await dialog.boundingBox();
+          await page.mouse.move(lb.x + lb.width / 2, lb.y + lb.height / 2);
+          await page.mouse.down();
+          await page.mouse.move(db.x + 4, db.y + 4);
+          await page.mouse.up();
+          await dialog.focus();
+          await expect(dialog, `${label}: dialog focused`).toBeFocused();
+        };
+        for (const key of ["Tab", "Alt+Tab"]) {
+          await clickAndFocusDialog();
+          await page.keyboard.press(key);
+          await expect(firstLoc, `${label}: 1st ${key}`).toBeFocused();
+          const st = await readActiveStyle(page);
+          expect(st.outlineStyle, `${label}: ${key} outlineStyle`).toBe(
+            "solid",
+          );
+          expect(st.outlineWidth, `${label}: ${key} outlineWidth`).toBe("3px");
+        }
+        await clickAndFocusDialog();
+        await page.keyboard.press("Shift+Tab");
+        await expect(lastLoc, `${label}: Shift+Tab`).toBeFocused();
+        const st = await readActiveStyle(page);
+        expect(st.outlineStyle, `${label}: Shift+Tab outlineStyle`).toBe(
+          "solid",
+        );
+        expect(st.outlineWidth, `${label}: Shift+Tab outlineWidth`).toBe("3px");
+      }
+
+      async function checkFormDialogTabStops(page, forms) {
+        for (const form of forms) {
+          await page.goto(form.url);
+          await page.waitForLoadState("networkidle");
+          const dialog = page
+            .locator(".ReactModal__Content--after-open")
+            .first();
+          await expect(dialog.locator(form.ready)).toBeVisible({
+            timeout: 10000,
+          });
+          if (form.waitValue) {
+            await expect(dialog.locator(form.ready)).not.toHaveValue("", {
+              timeout: 10000,
+            });
+          }
+          await checkDialogTabStops(
+            page,
+            form.name,
+            dialog,
+            dialog.getByRole("button", { name: "Close" }),
+            dialog.getByRole("button", { name: form.lastButton }),
+          );
+        }
+      }
+
+      test("one Tab goes to the first control and Shift+Tab to the last on Event and Common House dialogs", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        await checkFormDialogTabStops(page, [
+          {
+            name: "New Event",
+            url: "/calendar/all/2026-01-15/events/new/",
+            ready: "#event-new-title",
+            lastButton: "Create",
+          },
+          {
+            name: "Edit Event",
+            url: "/calendar/all/2026-01-15/events/edit/70/",
+            ready: "#event-edit-title",
+            waitValue: true,
+            lastButton: "Delete",
+          },
+          {
+            name: "New Common House",
+            url: "/calendar/all/2026-01-15/common-house-reservations/new/",
+            ready: "#ch-new-title",
+            lastButton: "Create",
+          },
+          {
+            name: "Edit Common House",
+            url: "/calendar/all/2026-01-15/common-house-reservations/edit/70/",
+            ready: "#ch-edit-title",
+            waitValue: true,
+            lastButton: "Delete",
+          },
+        ]);
+      });
+
+      test("one Tab goes to the first control and Shift+Tab to the last on Guest Room, Profile, and Rotation dialogs", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        await checkFormDialogTabStops(page, [
+          {
+            name: "New Guest Room",
+            url: "/calendar/all/2026-01-15/guest-room-reservations/new/",
+            ready: "#guest-room-new-day",
+            lastButton: "Create",
+          },
+          {
+            name: "Edit Guest Room",
+            url: "/calendar/all/2026-01-15/guest-room-reservations/edit/70/",
+            ready: "#guest-room-edit-host",
+            waitValue: true,
+            lastButton: "Delete",
+          },
+          {
+            name: "Profile",
+            url: "/calendar/all/2026-01-15/profile/edit/",
+            ready: "#profile-name",
+            waitValue: true,
+            lastButton: "Save",
+          },
+        ]);
+
+        // Rotation dialog: first and last stop is <div tabIndex={0}>.
+        await page.goto("/calendar/all/2026-01-15/rotations/show/10/");
+        await page.waitForLoadState("networkidle");
+        const rotDialog = page.locator(".ReactModal__Content--after-open");
+        const rotBody = rotDialog.locator('[data-populated="true"]');
+        await expect(rotBody).toBeVisible({ timeout: 10000 });
+        await checkDialogTabStops(
+          page,
+          "Rotation",
+          rotDialog,
+          rotBody,
+          rotBody,
+        );
+      });
+
+      test("one Tab goes to the first control on ConfirmModals and Reset Password, and Meal History keeps focus on the dialog", async ({
+        page,
+        context,
+      }) => {
+        await setupAuthenticatedPage(page, context);
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.clock.setFixedTime(FROZEN_NOW);
+
+        // Delete ConfirmModal.
+        await page.goto("/calendar/all/2026-01-15/events/edit/70/");
+        await page.waitForLoadState("networkidle");
+        const editDialog = page.locator(".ReactModal__Content").first();
+        await expect(editDialog.locator("#event-edit-title")).not.toHaveValue(
+          "",
+          { timeout: 10000 },
+        );
+        await editDialog.getByRole("button", { name: "Delete" }).click();
+        const delConfirm = page.locator(".ReactModal__Content").last();
+        await checkDialogTabStops(
+          page,
+          "Delete ConfirmModal",
+          delConfirm,
+          delConfirm.getByRole("button", { name: "Cancel" }),
+          delConfirm.getByRole("button", { name: "Delete" }),
+        );
+
+        // Discard ConfirmModal.
+        await page.goto("/calendar/all/2026-01-15/events/new/");
+        await page.waitForLoadState("networkidle");
+        await page.getByLabel("Title").fill("Board Games");
+        await page.keyboard.press("Escape");
+        const discardConfirm = page.locator(".ReactModal__Content").last();
+        await checkDialogTabStops(
+          page,
+          "Discard ConfirmModal",
+          discardConfirm,
+          discardConfirm.getByRole("button", { name: "Keep editing" }),
+          discardConfirm.getByRole("button", { name: "Discard" }),
+        );
+
+        // Meal History while loading, when errored, and when loaded
+        // (no tabbable controls at all): focus stays on the dialog and
+        // nothing throws.
+        let releaseHistory;
+        let historyRequestedResolve;
+        const historyRequested = new Promise((resolve) => {
+          historyRequestedResolve = resolve;
+        });
+        let historyMode = "hold";
+        await page.route("**/api/v1/meals/*/history*", async (route) => {
+          if (historyMode === "hold") {
+            historyRequestedResolve();
+            await new Promise((resolve) => {
+              releaseHistory = resolve;
+            });
+            await route.fallback();
+          } else {
+            await rails500(route);
+          }
+        });
+
+        await page.goto("/meals/42/edit/");
+        await page.waitForLoadState("networkidle");
+        await page.getByRole("button", { name: "history" }).click();
+        await historyRequested;
+        const historyDialog = page.getByRole("dialog", {
+          name: "Meal History",
+        });
+        await expect(historyDialog).toContainText("Loading...");
+        await expect(historyDialog).toBeFocused();
+        for (const key of ["Tab", "Alt+Tab", "Shift+Tab"]) {
+          await page.keyboard.press(key);
+          await expect(historyDialog).toBeFocused();
+          expect((await readActiveStyle(page)).outlineStyle).toBe("none");
+        }
+        releaseHistory();
+        await expect(historyDialog.locator("table")).toBeVisible({
+          timeout: 10000,
+        });
+        await historyDialog.focus();
+        await page.keyboard.press("Tab");
+        await expect(historyDialog).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(historyDialog).toHaveCount(0);
+
+        historyMode = "error";
+        await page.getByRole("button", { name: "history" }).click();
+        await expect(historyDialog).toContainText("Failed to load history.");
+        await historyDialog.focus();
+        await page.keyboard.press("Tab");
+        await expect(historyDialog).toBeFocused();
+        expect((await readActiveStyle(page)).outlineStyle).toBe("none");
+
+        // Reset Password dialog (signed out).
+        await context.clearCookies();
+        await stubPusher(page);
+        await disableIdleTimer(page);
+        await mockApi(page);
+        await page.goto("/reset-password#token=t");
+        await page.waitForLoadState("networkidle");
+        const pwDialog = page.getByRole("dialog", { name: "Reset Password" });
+        await expect(pwDialog.locator("#new-password")).toBeVisible({
+          timeout: 10000,
+        });
+        await checkDialogTabStops(
+          page,
+          "Reset Password",
+          pwDialog,
+          pwDialog.locator("#new-password"),
+          pwDialog.getByRole("button", { name: "Submit" }),
+        );
+      });
     });
   });
 });

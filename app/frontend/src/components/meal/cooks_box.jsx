@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { observer } from "mobx-react-lite";
 import { useStore } from "../../helpers/store_context";
-import ConfirmBar from "../confirm_bar";
+import ConfirmBar, { CONFIRM_ARM_MS } from "../confirm_bar";
 import {
   amountMeantBy,
   isZeroAmountString,
@@ -90,6 +90,10 @@ const BillEdit = observer(({ bill }) => {
   const confirmKeyRef = useRef(0);
   const cookSelectRef = useRef(null);
   const noCostRef = useRef(null);
+  // performance.now() when Yes was confirmed on this row's "Erase ...?"
+  // question, so a fast second Space or double-tap within CONFIRM_ARM_MS
+  // cannot turn No cost back off.
+  const noCostConfirmedAtRef = useRef(-Infinity);
 
   // Bills freeze at reconciliation, not at close — the server has
   // always allowed bill edits on a closed meal. Costs are often not
@@ -259,6 +263,12 @@ const BillEdit = observer(({ bill }) => {
               // The switch shows the row's no_cost, so a click that is not
               // taken shows it as it was.
               if (locked) return;
+              if (
+                performance.now() - noCostConfirmedAtRef.current <
+                CONFIRM_ARM_MS
+              ) {
+                return;
+              }
               // Turning no cost on erases a typed cost — that needs a
               // Yes first. Turning it off, or on with nothing typed,
               // destroys nothing and flips right away.
@@ -286,7 +296,7 @@ const BillEdit = observer(({ bill }) => {
       {askingNoCost && (
         <ConfirmBar
           key={confirmKeyRef.current}
-          armMs={400}
+          armMs={CONFIRM_ARM_MS}
           ariaLabel={`Erase ${bill.resident.plainName}'s $${toDisplayAmountString(bill.amount)}?`}
           question={
             <>
@@ -299,6 +309,7 @@ const BillEdit = observer(({ bill }) => {
             </>
           }
           onYes={() => {
+            noCostConfirmedAtRef.current = performance.now();
             setConfirmingNoCost(false);
             bill.toggleNoCost();
           }}
@@ -309,7 +320,7 @@ const BillEdit = observer(({ bill }) => {
       {askingToRemoveCook && (
         <ConfirmBar
           key={confirmKeyRef.current}
-          armMs={400}
+          armMs={CONFIRM_ARM_MS}
           // No goes on the left, under the menu that was just used.
           className="confirm-bar-left"
           ariaLabel={`Remove ${bill.resident.plainName} as a cook?`}
@@ -334,18 +345,107 @@ const BillEdit = observer(({ bill }) => {
   );
 });
 
+// CSS selector for each focusable control in a BillEdit row, so
+// CooksBox can restore focus after loadMealAgain() replaces every row.
+const COOK_CONTROL_SELECTORS = {
+  select: "select",
+  text: 'input[type="text"]',
+  checkbox: 'input[type="checkbox"]',
+};
+
+function cookControlKind(target) {
+  if (target.tagName === "SELECT") return "select";
+  if (target.tagName === "INPUT" && target.type === "checkbox") {
+    return "checkbox";
+  }
+  if (target.tagName === "INPUT" && target.type === "text") return "text";
+  return null;
+}
+
 // When the page is hidden or closed, the rows that wait to save are
 // sent at once: helpers/send_bills_on_page_close.ts, which index.jsx
 // starts for every page (#150).
 const CooksBox = observer(() => {
   const store = useStore();
+  const rowsRef = useRef(null);
+  const focusedControlRef = useRef(null);
+  const lastReloadCountRef = useRef(store.mealReloadCount);
+
+  const rememberFocusedControl = (e) => {
+    const kind = cookControlKind(e.target);
+    if (!kind) return;
+    const rows = Array.from(rowsRef.current.children);
+    const rowIndex = rows.findIndex((row) => row.contains(e.target));
+    const bill = Array.from(store.bills.values())[rowIndex];
+    focusedControlRef.current = {
+      mealId: store.meal.id,
+      cookId: bill.loadedCookId ?? (bill.resident_id || null),
+      rowIndex,
+      kind,
+    };
+  };
+
+  const clearFocusedControl = (e) => {
+    if (store.mealLoading) return;
+    if (!rowsRef.current.contains(e.relatedTarget)) {
+      focusedControlRef.current = null;
+    }
+  };
+
+  // While a failed-save reload runs, disabling the cook row has already
+  // moved focus to body. Clear the remembered control if the person
+  // moves focus to another control on purpose before the reload finishes.
+  useEffect(() => {
+    const onDocumentFocusIn = (e) => {
+      if (focusedControlRef.current && !rowsRef.current.contains(e.target)) {
+        focusedControlRef.current = null;
+      }
+    };
+    document.addEventListener("focusin", onDocumentFocusIn, true);
+    return () => {
+      document.removeEventListener("focusin", onDocumentFocusIn, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (store.mealLoading) return;
+    if (store.mealReloadCount === lastReloadCountRef.current) return;
+    lastReloadCountRef.current = store.mealReloadCount;
+    const saved = focusedControlRef.current;
+    focusedControlRef.current = null;
+    if (
+      !saved ||
+      store.meal?.id !== saved.mealId ||
+      document.activeElement !== document.body
+    ) {
+      return;
+    }
+    const bills = Array.from(store.bills.values());
+    const targetIndex =
+      saved.cookId === null
+        ? bills[saved.rowIndex]?.loadedCookId === null
+          ? saved.rowIndex
+          : -1
+        : bills.findIndex((bill) => bill.loadedCookId === saved.cookId);
+    if (targetIndex < 0) return;
+    const target = rowsRef.current.children[targetIndex]?.querySelector(
+      COOK_CONTROL_SELECTORS[saved.kind],
+    );
+    if (target && !target.disabled) {
+      target.focus();
+    }
+  }, [store.mealLoading, store.mealReloadCount, store.meal, store.bills]);
 
   return (
     <div className="offwhite button-border-radius" style={styles.main}>
       <div className="flex space-between title">
         <h2>Cooks</h2>
       </div>
-      <div>
+      <div
+        ref={rowsRef}
+        onFocus={rememberFocusedControl}
+        onBlur={clearFocusedControl}
+      >
         {Array.from(store.bills.values()).map((bill) => (
           <BillEdit key={bill.id} bill={bill} />
         ))}

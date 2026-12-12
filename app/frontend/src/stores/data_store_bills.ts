@@ -337,7 +337,23 @@ export function billsVolatile() {
 // not track what an action reads, so the component would not render
 // again when the answer changes.
 export function billsViews(self: BillsStore) {
+  function hasActiveBillsSave(mealId: number): boolean {
+    if (self.billsSavesOnTheirWay.some((save) => save.mealId === mealId)) {
+      return true;
+    }
+    return (
+      self.meal?.id === mealId && Object.keys(self.billsSaveTimers).length > 0
+    );
+  }
+
   return {
+    // True while a bills save for this meal is waiting for an answer or
+    // waiting on a timer to start. False when a row only has an edit that
+    // was refused on this device (such as one cook in two rows or an
+    // invalid amount) with no request waiting and no timer set.
+    billsSaveActiveFor(mealId: number): boolean {
+      return hasActiveBillsSave(mealId);
+    },
     // True while this page has a bills edit for the meal that the server
     // may not have yet: sent and not answered, in a row's wait before
     // its save, or on a row that differs from its base with no save to
@@ -353,15 +369,12 @@ export function billsViews(self: BillsStore) {
     // could change it, and waiting for it would keep the meal from ever
     // loading.
     billsPendingFor(mealId: number): boolean {
-      if (self.billsSavesOnTheirWay.some((save) => save.mealId === mealId)) {
-        return true;
-      }
-      // The waits and the rows are always about the meal on screen.
-      if (self.meal?.id !== mealId) return false;
+      if (hasActiveBillsSave(mealId)) return true;
+      // The rows are always about the meal on screen.
       return (
-        Object.keys(self.billsSaveTimers).length > 0 ||
-        (!self.mealLoading &&
-          Array.from(self.bills.values()).some((bill) => bill.unsent))
+        self.meal?.id === mealId &&
+        !self.mealLoading &&
+        Array.from(self.bills.values()).some((bill) => bill.unsent)
       );
     },
     // True while this row's save is on its way. The row takes no edit
@@ -647,6 +660,7 @@ export function billsActions(self: BillsStore) {
       const mayReload = self.billsFailuresShown === failuresBefore;
       self.waitingToReload = mayReload;
       if (mayReload) self.sendBillsAgainBeforeClose();
+      else self.afterBillsIdle();
       return mayReload;
     },
     // The page is about to reload or close (#150): a reload the page

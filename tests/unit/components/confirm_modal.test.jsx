@@ -385,4 +385,67 @@ describe("ConfirmModal", () => {
       expect(onCancel).toHaveBeenCalledTimes(1);
     });
   });
+
+  // Edit forms render ConfirmModal inside the outer form's Modal in
+  // React's tree. React bubbles synthetic keydown events out of portals,
+  // so ConfirmModal must stop every keydown from reaching an enclosing
+  // dialog's handler (#335).
+  it("stops keydown events from bubbling to an enclosing component", () => {
+    const parentKeyDown = vi.fn();
+    render(
+      <div onKeyDown={parentKeyDown}>
+        <ConfirmModal
+          isOpen={true}
+          message="Really delete?"
+          cancelLabel="Cancel"
+          confirmLabel="Delete"
+          onCancel={vi.fn()}
+          onConfirm={vi.fn()}
+        />
+      </div>,
+    );
+
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    fireEvent.keyDown(cancel, { key: "Tab", code: "Tab", keyCode: 9 });
+    fireEvent.keyDown(cancel, {
+      key: "Tab",
+      code: "Tab",
+      keyCode: 9,
+      shiftKey: true,
+    });
+    fireEvent.keyDown(cancel, { key: "a", code: "KeyA", keyCode: 65 });
+    fireEvent.keyDown(cancel, { key: "Escape", code: "Escape", keyCode: 27 });
+
+    expect(parentKeyDown).not.toHaveBeenCalled();
+  });
+
+  it("closes without throwing when there is no opener to restore focus to", () => {
+    const activeSpy = vi
+      .spyOn(document, "activeElement", "get")
+      .mockReturnValue(null);
+    const { rerender } = render(
+      <ConfirmModal
+        isOpen={true}
+        message="Really delete?"
+        cancelLabel="Cancel"
+        confirmLabel="Delete"
+        onCancel={vi.fn()}
+        onConfirm={vi.fn()}
+      />,
+    );
+    activeSpy.mockRestore();
+
+    expect(() => {
+      rerender(
+        <ConfirmModal
+          isOpen={false}
+          message="Really delete?"
+          cancelLabel="Cancel"
+          confirmLabel="Delete"
+          onCancel={vi.fn()}
+          onConfirm={vi.fn()}
+        />,
+      );
+    }).not.toThrow();
+  });
 });

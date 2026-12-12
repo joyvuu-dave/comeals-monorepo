@@ -4,6 +4,7 @@ import { matchPath, useLocation, useNavigate, useParams } from "react-router";
 import { useStore } from "../../helpers/store_context";
 import { mealDayLabel } from "../../helpers/helpers";
 import { usePageTitle } from "../../helpers/use_page_title";
+import watchDialogFocus from "../../helpers/watch_dialog_focus";
 import { lazyRetry } from "../../helpers/lazy_retry";
 import { MEAL_HISTORY_PATH } from "../../routes";
 import dayjs from "dayjs";
@@ -170,18 +171,37 @@ const DateBox = observer(() => {
 
   // The word for the meal's state. A cancelled dinner says so even
   // after it is settled: that is why nobody was charged for it.
+  // tabIndex={-1} lets script move focus here when Open / Close Meal
+  // turns disabled or Cancel is removed while focused
+  // (docs/challenges/0032-everyone-can-use-it.md, History, 2026-12-11).
   function statusHeading() {
     const meal = store.meal;
     if (meal && meal.cancelled) {
-      return <h1 className="text-black">CANCELLED</h1>;
+      return (
+        <h1 className="text-black" tabIndex={-1} data-meal-status="true">
+          CANCELLED
+        </h1>
+      );
     }
     if (meal && meal.reconciled) {
-      return <h1 className="text-black">RECONCILED</h1>;
+      return (
+        <h1 className="text-black" tabIndex={-1} data-meal-status="true">
+          RECONCILED
+        </h1>
+      );
     }
     if (meal && meal.closed) {
-      return <h1 className="text-primary">CLOSED</h1>;
+      return (
+        <h1 className="text-primary" tabIndex={-1} data-meal-status="true">
+          CLOSED
+        </h1>
+      );
     }
-    return <h1 className="text-green">OPEN</h1>;
+    return (
+      <h1 className="text-green" tabIndex={-1} data-meal-status="true">
+        OPEN
+      </h1>
+    );
   }
 
   return (
@@ -248,6 +268,7 @@ const DateBox = observer(() => {
             isOpen={true}
             contentLabel="Meal History"
             onRequestClose={handleCloseModal}
+            contentRef={watchDialogFocus}
             style={{
               content: {
                 backgroundColor: "var(--powder-blue)",

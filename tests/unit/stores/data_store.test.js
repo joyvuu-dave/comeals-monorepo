@@ -77,6 +77,7 @@ import Cookie from "js-cookie";
 import { cookies } from "../mocks/js_cookie.js";
 import toastStore from "../../../app/frontend/src/stores/toast_store";
 import { BILL_ROW_SAVE_WAIT_MS } from "../../../app/frontend/src/stores/data_store_bills";
+import { MEAL_REFETCH_RETRY_MS } from "../../../app/frontend/src/stores/data_store_meal_page";
 import { BILLS_SAVE_TIMEOUT_MS } from "../../../app/frontend/src/helpers/api";
 // The server's real answer for GET /meals/42/cooks, written by
 // rake test:generate_fixtures from MealFormSerializer.
@@ -4048,12 +4049,631 @@ describe("DataStore", () => {
 
       await new Promise((r) => setTimeout(r, 0));
 
-      // No blind flip back: the refetch writes the server's truth instead.
+      // No blind flip back: the refetch writes the server's truth instead,
+      // and closedPending stays true until that refetch ends or fails.
       expect(store.meal.closed).toBe(true);
-      expect(store.closedPending).toBe(false);
+      expect(store.closedPending).toBe(true);
       expect(toastStore.toasts.length).toBe(1);
       expect(toastStore.toasts[0].type).toBe("error");
       expect(axios.get).toHaveBeenCalledWith("/api/v1/meals/1/cooks");
+    });
+
+    it("keeps closedPending true until the follow-up load ends, ignores an unrelated load while PATCH waits, and announces Close, Open, and a second Close with a new id", async () => {
+      const store = createDataStore({
+        mealProps: { closed: false, closed_at: null },
+      });
+      stage(store, () => {
+        store.mealLoading = false;
+      });
+      toastStore.clearAll();
+
+      let resolvePatch;
+      axios.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePatch = resolve;
+          }),
+      );
+      let resolveFollowup;
+      axios.get.mockImplementationOnce(() =>
+        Promise.resolve({
+          status: 200,
+          data: mealPayload({
+            id: 1,
+            closed: false,
+            description: "from live update",
+          }),
+        }),
+      );
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFollowup = resolve;
+          }),
+      );
+
+      store.toggleClosed();
+      expect(store.closedPending).toBe(true);
+
+      // A live update that finishes while the PATCH waits for an answer must
+      // not clear closedPending or announce anything.
+      store.loadDataAsync();
+      await vitestWaitFor(() =>
+        expect(store.meal.description).toBe("from live update"),
+      );
+      expect(store.closedPending).toBe(true);
+      expect(toastStore.politeAnnouncement).toBeNull();
+
+      // Once PATCH resolves, closedPending stays true until the follow-up
+      // GET resolves.
+      resolvePatch({ status: 200 });
+      await vitestWaitFor(() => expect(axios.get).toHaveBeenCalledTimes(2));
+      expect(store.closedPending).toBe(true);
+      expect(toastStore.politeAnnouncement).toBeNull();
+
+      // A second click during the follow-up load is ignored.
+      store.toggleClosed();
+      expect(axios).toHaveBeenCalledTimes(1);
+
+      resolveFollowup({
+        status: 200,
+        data: mealPayload({ id: 1, closed: true }),
+      });
+      await vitestWaitFor(() => expect(store.closedPending).toBe(false));
+      expect(toastStore.politeAnnouncement?.message).toBe("Meal closed.");
+      const firstId = toastStore.politeAnnouncement?.id;
+
+      // Reopen announces "Meal open.", and closing again announces
+      // "Meal closed." with a new id so a screen reader speaks it again.
+      axios.get.mockImplementationOnce(() =>
+        Promise.resolve({
+          status: 200,
+          data: mealPayload({ id: 1, closed: false }),
+        }),
+      );
+      store.toggleClosed();
+      await vitestWaitFor(() =>
+        expect(toastStore.politeAnnouncement?.message).toBe("Meal open."),
+      );
+      expect(store.closedPending).toBe(false);
+
+      axios.get.mockImplementationOnce(() =>
+        Promise.resolve({
+          status: 200,
+          data: mealPayload({ id: 1, closed: true }),
+        }),
+      );
+      store.toggleClosed();
+      await vitestWaitFor(() =>
+        expect(toastStore.politeAnnouncement?.message).toBe("Meal closed."),
+      );
+      expect(toastStore.politeAnnouncement?.id).not.toBe(firstId);
+    });
+
+    it("clears closedPending and announces nothing when the follow-up load fails with 500 or a dropped connection", async () => {
+      for (const err of [
+        { response: { status: 500 } },
+        { request: {}, message: "Network Error" },
+      ]) {
+        const store = createDataStore({ mealProps: { closed: false } });
+        stage(store, () => {
+          store.mealLoading = false;
+        });
+        toastStore.clearAll();
+        let rejectFollowup;
+        axios.get.mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectFollowup = reject;
+            }),
+        );
+
+        store.toggleClosed();
+        await vitestWaitFor(() => expect(rejectFollowup).toBeDefined());
+        expect(store.closedPending).toBe(true);
+
+        expectLogged(err);
+        rejectFollowup(err);
+        await vitestWaitFor(() => expect(store.closedPending).toBe(false));
+        expect(toastStore.politeAnnouncement).toBeNull();
+        store.cancelMealRetry();
+      }
+    });
+
+    it("clears closedPending when the person left the meal page before PATCH settled", async () => {
+      const store = createDataStore({ mealProps: { closed: false } });
+      let resolvePatch;
+      axios.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePatch = resolve;
+          }),
+      );
+      store.toggleClosed();
+      stage(store, () => {
+        store.meal = null;
+      });
+      resolvePatch({ status: 200 });
+      await vitestWaitFor(() => expect(store.closedPending).toBe(false));
+    });
+
+    it("announces nothing on meal 2 or after returning to meal 1 when the person switches meals before the close save settles", async () => {
+      vi.useFakeTimers();
+      const announceSpy = vi.spyOn(toastStore, "announce");
+      try {
+        // Order 1: meal 1's PATCH answers 200 first, then meal 2's server load arrives.
+        {
+          const s = createDataStore({ mealProps: { closed: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+
+          let resolvePatch;
+          axios.mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                resolvePatch = resolve;
+              }),
+          );
+          let resolveMeal2FirstGet;
+          let resolveMeal2SecondGet;
+          axios.get
+            .mockImplementationOnce(
+              () =>
+                new Promise((resolve) => {
+                  resolveMeal2FirstGet = resolve;
+                }),
+            )
+            .mockImplementationOnce(
+              () =>
+                new Promise((resolve) => {
+                  resolveMeal2SecondGet = resolve;
+                }),
+            )
+            .mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({ id: 1, closed: true }),
+            });
+
+          s.toggleClosed();
+          s.switchMeals(2);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(resolveMeal2FirstGet).toBeDefined();
+
+          resolvePatch({ status: 200 });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(resolveMeal2SecondGet).toBeDefined();
+
+          resolveMeal2FirstGet({
+            status: 200,
+            data: mealPayload({
+              id: 2,
+              description: "meal 2 first",
+              closed: false,
+            }),
+          });
+          resolveMeal2SecondGet({
+            status: 200,
+            data: mealPayload({
+              id: 2,
+              description: "meal 2 after patch",
+              closed: false,
+            }),
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.id).toBe(2);
+          expect(s.meal.description).toBe("meal 2 after patch");
+          expect(s.closedPending).toBe(false);
+          expect(announceSpy).not.toHaveBeenCalled();
+
+          s.switchMeals(1);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.id).toBe(1);
+          expect(s.meal.closed).toBe(true);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+
+        // Order 2: meal 2's server load arrives first, then meal 1's PATCH
+        // answers 200, then another server load of meal 2 arrives.
+        {
+          const s = createDataStore({ mealProps: { closed: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+
+          let resolvePatch;
+          axios.mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                resolvePatch = resolve;
+              }),
+          );
+          axios.get
+            .mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({
+                id: 2,
+                description: "meal 2 initial",
+                closed: false,
+              }),
+            })
+            .mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({
+                id: 2,
+                description: "meal 2 after patch",
+                closed: false,
+              }),
+            })
+            .mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({
+                id: 2,
+                description: "meal 2 live update",
+                closed: false,
+              }),
+            })
+            .mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({ id: 1, closed: true }),
+            });
+
+          s.toggleClosed();
+          s.switchMeals(2);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.id).toBe(2);
+          expect(s.meal.description).toBe("meal 2 initial");
+          expect(announceSpy).not.toHaveBeenCalled();
+
+          resolvePatch({ status: 200 });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.description).toBe("meal 2 after patch");
+          expect(s.closedPending).toBe(false);
+          expect(announceSpy).not.toHaveBeenCalled();
+
+          s.loadDataAsync();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.description).toBe("meal 2 live update");
+          expect(announceSpy).not.toHaveBeenCalled();
+
+          s.switchMeals(1);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.id).toBe(1);
+          expect(s.meal.closed).toBe(true);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+      } finally {
+        announceSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("ignores an older meal load answer that started before the close save settled", async () => {
+      const store = createDataStore({
+        mealProps: { closed: false, closed_at: null },
+      });
+      stage(store, () => {
+        store.mealLoading = false;
+      });
+      toastStore.clearAll();
+
+      let resolveOlderGet;
+      let resolveFollowupGet;
+      axios.get
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveOlderGet = resolve;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveFollowupGet = resolve;
+            }),
+        );
+      let resolvePatch;
+      axios.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePatch = resolve;
+          }),
+      );
+
+      // Older load starts before the save settles (e.g. a live update).
+      store.loadDataAsync();
+      expect(resolveOlderGet).toBeDefined();
+
+      // Close save runs and settles, starting a newer follow-up load.
+      store.toggleClosed();
+      resolvePatch({ status: 200 });
+      await vitestWaitFor(() => expect(resolveFollowupGet).toBeDefined());
+      expect(store.closedPending).toBe(true);
+
+      // The older load now answers with the pre-save state (closed: false).
+      // It must be ignored: closedPending stays true, nothing is announced,
+      // and the meal is not reverted to closed: false.
+      resolveOlderGet({
+        status: 200,
+        data: mealPayload({ id: 1, closed: false }),
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(store.closedPending).toBe(true);
+      expect(store.meal.closed).toBe(true);
+      expect(toastStore.politeAnnouncement).toBeNull();
+
+      // When the newer follow-up load arrives, the wait ends and the store announces the new state.
+      resolveFollowupGet({
+        status: 200,
+        data: mealPayload({ id: 1, closed: true }),
+      });
+      await vitestWaitFor(() => expect(store.closedPending).toBe(false));
+      expect(toastStore.politeAnnouncement?.message).toBe("Meal closed.");
+    });
+
+    it("ignores a failed older meal load that started before the close save settled", async () => {
+      const store = createDataStore({
+        mealProps: { closed: false, closed_at: null },
+      });
+      stage(store, () => {
+        store.mealLoading = false;
+      });
+      toastStore.clearAll();
+
+      let rejectOlderGet;
+      let resolveFollowupGet;
+      axios.get
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectOlderGet = reject;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveFollowupGet = resolve;
+            }),
+        );
+      let resolvePatch;
+      axios.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePatch = resolve;
+          }),
+      );
+
+      store.loadDataAsync();
+      store.toggleClosed();
+      resolvePatch({ status: 200 });
+      await vitestWaitFor(() => expect(resolveFollowupGet).toBeDefined());
+
+      rejectOlderGet({ response: { status: 500 } });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(store.closedPending).toBe(true);
+      expect(store.mealRefetchRetryTimer).toBeNull();
+      expect(toastStore.politeAnnouncement).toBeNull();
+
+      resolveFollowupGet({
+        status: 200,
+        data: mealPayload({ id: 1, closed: true }),
+      });
+      await vitestWaitFor(() => expect(store.closedPending).toBe(false));
+      expect(toastStore.politeAnnouncement?.message).toBe("Meal closed.");
+    });
+
+    it("keeps the close announcement owed when the first follow-up load fails and announces it after the retry, and clears it after a 404, a failed retry, an unusable answer, a meal switch, a page teardown, or another press", async () => {
+      vi.useFakeTimers();
+      const announceSpy = vi.spyOn(toastStore, "announce");
+      try {
+        // 1. 200 PATCH -> 500 first GET (wait ends, nothing announced) -> 200 retry GET -> announces "Meal closed.".
+        const store = createDataStore({ mealProps: { closed: false } });
+        stage(store, () => {
+          store.mealLoading = false;
+        });
+        toastStore.clearAll();
+        announceSpy.mockClear();
+        const err500 = { response: { status: 500 } };
+        expectLogged(err500);
+        axios.get.mockRejectedValueOnce(err500).mockResolvedValueOnce({
+          status: 200,
+          data: mealPayload({ id: 1, closed: true }),
+        });
+
+        store.toggleClosed();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store.closedPending).toBe(false);
+        expect(announceSpy).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(MEAL_REFETCH_RETRY_MS);
+        expect(toastStore.politeAnnouncement?.message).toBe("Meal closed.");
+
+        // 2. A 404 or a retry that fails with 500 clears the owed words so a
+        // later server load announces nothing.
+        for (const errs of [
+          [{ response: { status: 404 } }],
+          [{ response: { status: 500 } }, { response: { status: 500 } }],
+        ]) {
+          const s = createDataStore({ mealProps: { closed: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+          for (const err of errs) {
+            expectLogged(err);
+            axios.get.mockRejectedValueOnce(err);
+          }
+          s.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.closedPending).toBe(false);
+          await vi.advanceTimersByTimeAsync(MEAL_REFETCH_RETRY_MS * 2);
+          expect(announceSpy).not.toHaveBeenCalled();
+
+          axios.get.mockResolvedValueOnce({
+            status: 200,
+            data: mealPayload({ id: 1, closed: false }),
+          });
+          s.loadDataAsync();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+
+        // 2b. A 404 while mealLoading is true also clears the owed words.
+        {
+          const s = createDataStore({ mealProps: { closed: false } });
+          stage(s, () => {
+            s.mealLoading = true;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+          const err404 = { response: { status: 404 } };
+          expectLogged(err404);
+          axios.get.mockRejectedValueOnce(err404);
+          s.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.closedPending).toBe(false);
+          expect(s.mealLoadNotFound).toBe(true);
+
+          axios.get.mockResolvedValueOnce({
+            status: 200,
+            data: mealPayload({ id: 1, closed: true }),
+          });
+          s.loadDataAsync();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+
+        // 2c. A processing error (unusable answer) clears the owed words.
+        {
+          const s = createDataStore({ mealProps: { closed: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+          expectConsole("error", /^Could not use the meal from the server:/);
+          axios.get
+            .mockResolvedValueOnce({
+              status: 200,
+              data: { id: 1, date: "2023-06-15", residents: null },
+            })
+            .mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({ id: 1, closed: false }),
+            });
+          s.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.closedPending).toBe(false);
+          expect(announceSpy).not.toHaveBeenCalled();
+
+          s.loadDataAsync();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+
+        // 3. Switching to meal 2 and returning to meal 1 clears the owed words,
+        // whether meal 2's load has no answer yet, fails with 500, or succeeds.
+        for (const meal2Mode of ["pending", "error500", "ok"]) {
+          const s = createDataStore({ mealProps: { closed: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+          expectLogged(err500);
+          axios.get.mockRejectedValueOnce(err500);
+          if (meal2Mode === "pending") {
+            axios.get.mockImplementationOnce(() => new Promise(() => {}));
+          } else if (meal2Mode === "error500") {
+            const meal2Err = { response: { status: 500 } };
+            expectLogged(meal2Err);
+            axios.get.mockRejectedValueOnce(meal2Err);
+          } else {
+            axios.get.mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({ id: 2, closed: false }),
+            });
+          }
+          axios.get.mockResolvedValueOnce({
+            status: 200,
+            data: mealPayload({ id: 1, closed: true }),
+          });
+          s.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          s.switchMeals(2);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(axios.get.mock.calls.at(-1)).toEqual([
+            "/api/v1/meals/2/cooks",
+          ]);
+          s.switchMeals(1);
+          await vi.advanceTimersByTimeAsync(MEAL_REFETCH_RETRY_MS);
+          expect(s.meal.closed).toBe(true);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+
+        // 4. Page teardown clears the owed flags right away, and returning to
+        // the meal announces nothing.
+        {
+          const s = createDataStore({ mealProps: { closed: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+          expectLogged(err500);
+          axios.get.mockRejectedValueOnce(err500).mockResolvedValueOnce({
+            status: 200,
+            data: mealPayload({ id: 1, closed: true }),
+          });
+          s.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.announceClosedForMealId).toBe(1);
+          s.teardownMealPage();
+          expect(s.announceClosedForMealId).toBeNull();
+          expect(s.announceCancelledForMealId).toBeNull();
+          s.switchMeals(1);
+          await vi.advanceTimersByTimeAsync(MEAL_REFETCH_RETRY_MS);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+
+        // 5. Pressing the button again clears the earlier owed words.
+        {
+          const s = createDataStore({ mealProps: { closed: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+          expectLogged(err500);
+          const secondPatchErr = {
+            response: {
+              status: 500,
+              data: { message: "Second close failed." },
+            },
+          };
+          axios.get.mockRejectedValueOnce(err500).mockResolvedValueOnce({
+            status: 200,
+            data: mealPayload({ id: 1, closed: true }),
+          });
+          s.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.closedPending).toBe(false);
+
+          axios.mockRejectedValueOnce(secondPatchErr);
+          s.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(announceSpy).not.toHaveBeenCalled();
+          s.cancelMealRetry();
+        }
+      } finally {
+        announceSpy.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it("ignores a second click while the request is in flight", async () => {
@@ -4243,6 +4863,901 @@ describe("DataStore", () => {
       store.setCancelled(1, true);
       expect(axios).toHaveBeenCalledTimes(1);
       expect(store.cancelledPending).toBe(false);
+    });
+
+    it("keeps cancelledPending true until the follow-up load ends, ignores an unrelated load while PATCH waits, announces Cancel and Restore, and announces nothing on a live update", async () => {
+      const store = createDataStore({ mealProps: { cancelled: false } });
+      stage(store, () => {
+        store.mealLoading = false;
+      });
+      toastStore.clearAll();
+
+      let resolvePatch;
+      axios.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePatch = resolve;
+          }),
+      );
+      let resolveFollowup;
+      axios.get.mockImplementationOnce(() =>
+        Promise.resolve({
+          status: 200,
+          data: mealPayload({
+            id: 1,
+            cancelled: false,
+            description: "from live update",
+          }),
+        }),
+      );
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFollowup = resolve;
+          }),
+      );
+
+      store.setCancelled(1, true);
+      expect(store.cancelledPending).toBe(true);
+
+      // An unrelated refetch while the PATCH waits for an answer does not clear
+      // cancelledPending or announce anything.
+      store.loadDataAsync();
+      await vitestWaitFor(() =>
+        expect(store.meal.description).toBe("from live update"),
+      );
+      expect(store.cancelledPending).toBe(true);
+      expect(toastStore.politeAnnouncement).toBeNull();
+
+      resolvePatch({ status: 200 });
+      await vitestWaitFor(() => expect(axios.get).toHaveBeenCalledTimes(2));
+      expect(store.cancelledPending).toBe(true);
+      expect(toastStore.politeAnnouncement).toBeNull();
+
+      store.setCancelled(1, true);
+      expect(axios).toHaveBeenCalledTimes(1);
+
+      resolveFollowup({
+        status: 200,
+        data: mealPayload({ id: 1, cancelled: true }),
+      });
+      await vitestWaitFor(() => expect(store.cancelledPending).toBe(false));
+      expect(store.meal.cancelled).toBe(true);
+      expect(toastStore.politeAnnouncement?.message).toBe("Dinner cancelled.");
+
+      // Restore announces "Dinner restored.".
+      axios.get.mockImplementationOnce(() =>
+        Promise.resolve({
+          status: 200,
+          data: mealPayload({ id: 1, cancelled: false }),
+        }),
+      );
+      store.setCancelled(1, false);
+      await vitestWaitFor(() =>
+        expect(toastStore.politeAnnouncement?.message).toBe("Dinner restored."),
+      );
+      expect(store.cancelledPending).toBe(false);
+
+      // A live update that changes cancelled announces nothing.
+      toastStore.clearAll();
+      axios.get.mockImplementationOnce(() =>
+        Promise.resolve({
+          status: 200,
+          data: mealPayload({ id: 1, cancelled: true }),
+        }),
+      );
+      store.loadDataAsync();
+      await vitestWaitFor(() => expect(store.meal.cancelled).toBe(true));
+      expect(toastStore.politeAnnouncement).toBeNull();
+    });
+
+    it("clears cancelledPending and announces nothing when the follow-up load fails with 500 or a dropped connection, or when the person left the meal page", async () => {
+      for (const err of [
+        { response: { status: 500 } },
+        { request: {}, message: "Network Error" },
+      ]) {
+        const store = createDataStore({ mealProps: { cancelled: false } });
+        stage(store, () => {
+          store.mealLoading = false;
+        });
+        toastStore.clearAll();
+        let rejectFollowup;
+        axios.get.mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectFollowup = reject;
+            }),
+        );
+
+        store.setCancelled(1, true);
+        await vitestWaitFor(() => expect(rejectFollowup).toBeDefined());
+        expect(store.cancelledPending).toBe(true);
+
+        expectLogged(err);
+        rejectFollowup(err);
+        await vitestWaitFor(() => expect(store.cancelledPending).toBe(false));
+        expect(toastStore.politeAnnouncement).toBeNull();
+        store.cancelMealRetry();
+      }
+
+      // Leaving the meal page before PATCH settles clears cancelledPending.
+      const store = createDataStore({ mealProps: { cancelled: false } });
+      let resolvePatch;
+      axios.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePatch = resolve;
+          }),
+      );
+      store.setCancelled(1, true);
+      stage(store, () => {
+        store.meal = null;
+      });
+      resolvePatch({ status: 200 });
+      await vitestWaitFor(() => expect(store.cancelledPending).toBe(false));
+    });
+
+    it("announces nothing on meal 2 or after returning to meal 1 when the person switches meals before the cancel save settles", async () => {
+      vi.useFakeTimers();
+      const announceSpy = vi.spyOn(toastStore, "announce");
+      try {
+        // Order 1: meal 1's PATCH answers 200 first, then meal 2's server load arrives.
+        {
+          const s = createDataStore({ mealProps: { cancelled: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+
+          let resolvePatch;
+          axios.mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                resolvePatch = resolve;
+              }),
+          );
+          let resolveMeal2FirstGet;
+          let resolveMeal2SecondGet;
+          axios.get
+            .mockImplementationOnce(
+              () =>
+                new Promise((resolve) => {
+                  resolveMeal2FirstGet = resolve;
+                }),
+            )
+            .mockImplementationOnce(
+              () =>
+                new Promise((resolve) => {
+                  resolveMeal2SecondGet = resolve;
+                }),
+            )
+            .mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({ id: 1, cancelled: true }),
+            });
+
+          s.setCancelled(1, true);
+          s.switchMeals(2);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(resolveMeal2FirstGet).toBeDefined();
+
+          resolvePatch({ status: 200 });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(resolveMeal2SecondGet).toBeDefined();
+
+          resolveMeal2FirstGet({
+            status: 200,
+            data: mealPayload({
+              id: 2,
+              description: "meal 2 first",
+              cancelled: false,
+            }),
+          });
+          resolveMeal2SecondGet({
+            status: 200,
+            data: mealPayload({
+              id: 2,
+              description: "meal 2 after patch",
+              cancelled: false,
+            }),
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.id).toBe(2);
+          expect(s.meal.description).toBe("meal 2 after patch");
+          expect(s.cancelledPending).toBe(false);
+          expect(announceSpy).not.toHaveBeenCalled();
+
+          s.switchMeals(1);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.id).toBe(1);
+          expect(s.meal.cancelled).toBe(true);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+
+        // Order 2: meal 2's server load arrives first, then meal 1's PATCH
+        // answers 200, then another server load of meal 2 arrives.
+        {
+          const s = createDataStore({ mealProps: { cancelled: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+
+          let resolvePatch;
+          axios.mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                resolvePatch = resolve;
+              }),
+          );
+          axios.get
+            .mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({
+                id: 2,
+                description: "meal 2 initial",
+                cancelled: false,
+              }),
+            })
+            .mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({
+                id: 2,
+                description: "meal 2 after patch",
+                cancelled: false,
+              }),
+            })
+            .mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({
+                id: 2,
+                description: "meal 2 live update",
+                cancelled: false,
+              }),
+            })
+            .mockResolvedValueOnce({
+              status: 200,
+              data: mealPayload({ id: 1, cancelled: true }),
+            });
+
+          s.setCancelled(1, true);
+          s.switchMeals(2);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.id).toBe(2);
+          expect(s.meal.description).toBe("meal 2 initial");
+          expect(announceSpy).not.toHaveBeenCalled();
+
+          resolvePatch({ status: 200 });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.description).toBe("meal 2 after patch");
+          expect(s.cancelledPending).toBe(false);
+          expect(announceSpy).not.toHaveBeenCalled();
+
+          s.loadDataAsync();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.description).toBe("meal 2 live update");
+          expect(announceSpy).not.toHaveBeenCalled();
+
+          s.switchMeals(1);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.meal.id).toBe(1);
+          expect(s.meal.cancelled).toBe(true);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+      } finally {
+        announceSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("ignores an older meal load answer that started before the cancel save settled", async () => {
+      const store = createDataStore({ mealProps: { cancelled: false } });
+      stage(store, () => {
+        store.mealLoading = false;
+      });
+      toastStore.clearAll();
+
+      let resolveOlderGet;
+      let resolveFollowupGet;
+      axios.get
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveOlderGet = resolve;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveFollowupGet = resolve;
+            }),
+        );
+      let resolvePatch;
+      axios.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePatch = resolve;
+          }),
+      );
+
+      store.loadDataAsync();
+      store.setCancelled(1, true);
+      resolvePatch({ status: 200 });
+      await vitestWaitFor(() => expect(resolveFollowupGet).toBeDefined());
+      expect(store.cancelledPending).toBe(true);
+
+      resolveOlderGet({
+        status: 200,
+        data: mealPayload({ id: 1, cancelled: false }),
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(store.cancelledPending).toBe(true);
+      expect(toastStore.politeAnnouncement).toBeNull();
+
+      resolveFollowupGet({
+        status: 200,
+        data: mealPayload({ id: 1, cancelled: true }),
+      });
+      await vitestWaitFor(() => expect(store.cancelledPending).toBe(false));
+      expect(toastStore.politeAnnouncement?.message).toBe("Dinner cancelled.");
+    });
+
+    it("ignores a failed older meal load that started before the cancel save settled", async () => {
+      const store = createDataStore({ mealProps: { cancelled: false } });
+      stage(store, () => {
+        store.mealLoading = false;
+      });
+      toastStore.clearAll();
+
+      let rejectOlderGet;
+      let resolveFollowupGet;
+      axios.get
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectOlderGet = reject;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveFollowupGet = resolve;
+            }),
+        );
+      let resolvePatch;
+      axios.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePatch = resolve;
+          }),
+      );
+
+      store.loadDataAsync();
+      store.setCancelled(1, true);
+      resolvePatch({ status: 200 });
+      await vitestWaitFor(() => expect(resolveFollowupGet).toBeDefined());
+
+      rejectOlderGet({ response: { status: 500 } });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(store.cancelledPending).toBe(true);
+      expect(store.mealRefetchRetryTimer).toBeNull();
+      expect(toastStore.politeAnnouncement).toBeNull();
+
+      resolveFollowupGet({
+        status: 200,
+        data: mealPayload({ id: 1, cancelled: true }),
+      });
+      await vitestWaitFor(() => expect(store.cancelledPending).toBe(false));
+      expect(toastStore.politeAnnouncement?.message).toBe("Dinner cancelled.");
+    });
+
+    it("keeps the cancel announcement owed when the first follow-up load fails and announces it after the retry, and clears it after a 404, a failed retry, a meal switch, a page teardown, or another press", async () => {
+      vi.useFakeTimers();
+      const announceSpy = vi.spyOn(toastStore, "announce");
+      try {
+        const err500 = { response: { status: 500 } };
+
+        // 1. 200 PATCH -> 500 first GET (wait ends, nothing announced) -> 200 retry GET -> announces "Dinner cancelled.".
+        const store = createDataStore({ mealProps: { cancelled: false } });
+        stage(store, () => {
+          store.mealLoading = false;
+        });
+        toastStore.clearAll();
+        announceSpy.mockClear();
+        expectLogged(err500);
+        axios.get.mockRejectedValueOnce(err500).mockResolvedValueOnce({
+          status: 200,
+          data: mealPayload({ id: 1, cancelled: true }),
+        });
+
+        store.setCancelled(1, true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store.cancelledPending).toBe(false);
+        expect(announceSpy).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(MEAL_REFETCH_RETRY_MS);
+        expect(toastStore.politeAnnouncement?.message).toBe(
+          "Dinner cancelled.",
+        );
+
+        // 2. A 404 or a retry that fails too clears the owed cancel words, so a
+        // later server load announces nothing.
+        for (const errs of [
+          [{ response: { status: 404 } }],
+          [{ response: { status: 500 } }, { response: { status: 500 } }],
+        ]) {
+          const s = createDataStore({ mealProps: { cancelled: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+          for (const err of errs) {
+            expectLogged(err);
+            axios.get.mockRejectedValueOnce(err);
+          }
+          s.setCancelled(1, true);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.cancelledPending).toBe(false);
+          await vi.advanceTimersByTimeAsync(MEAL_REFETCH_RETRY_MS * 2);
+          expect(announceSpy).not.toHaveBeenCalled();
+
+          axios.get.mockResolvedValueOnce({
+            status: 200,
+            data: mealPayload({ id: 1, cancelled: false }),
+          });
+          s.loadDataAsync();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+
+        // 3. Switching to meal 2 and returning to meal 1 before any server load
+        // of meal 2 succeeds clears the owed cancel words (unanswered GET or
+        // 500 GET).
+        for (const meal2Mode of ["pending", "error500"]) {
+          const s = createDataStore({ mealProps: { cancelled: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+          expectLogged(err500);
+          axios.get.mockRejectedValueOnce(err500);
+          if (meal2Mode === "pending") {
+            axios.get.mockImplementationOnce(() => new Promise(() => {}));
+          } else {
+            const meal2Err = { response: { status: 500 } };
+            expectLogged(meal2Err);
+            axios.get.mockRejectedValueOnce(meal2Err);
+          }
+          axios.get.mockResolvedValueOnce({
+            status: 200,
+            data: mealPayload({ id: 1, cancelled: true }),
+          });
+          s.setCancelled(1, true);
+          await vi.advanceTimersByTimeAsync(0);
+          s.switchMeals(2);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(axios.get.mock.calls.at(-1)).toEqual([
+            "/api/v1/meals/2/cooks",
+          ]);
+          s.switchMeals(1);
+          await vi.advanceTimersByTimeAsync(MEAL_REFETCH_RETRY_MS);
+          expect(s.meal.cancelled).toBe(true);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+
+        // 4. Page teardown clears the owed flags right away, and returning to
+        // the meal announces nothing.
+        {
+          const s = createDataStore({ mealProps: { cancelled: false } });
+          stage(s, () => {
+            s.mealLoading = false;
+          });
+          toastStore.clearAll();
+          announceSpy.mockClear();
+          expectLogged(err500);
+          axios.get.mockRejectedValueOnce(err500).mockResolvedValueOnce({
+            status: 200,
+            data: mealPayload({ id: 1, cancelled: true }),
+          });
+          s.setCancelled(1, true);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(s.announceCancelledForMealId).toBe(1);
+          s.teardownMealPage();
+          expect(s.announceClosedForMealId).toBeNull();
+          expect(s.announceCancelledForMealId).toBeNull();
+          s.switchMeals(1);
+          await vi.advanceTimersByTimeAsync(MEAL_REFETCH_RETRY_MS);
+          expect(announceSpy).not.toHaveBeenCalled();
+        }
+
+        // 5. Pressing Cancel again (whose PATCH fails) clears the earlier owed words.
+        const s = createDataStore({ mealProps: { cancelled: false } });
+        stage(s, () => {
+          s.mealLoading = false;
+        });
+        toastStore.clearAll();
+        announceSpy.mockClear();
+        expectLogged(err500);
+        const secondErr = {
+          response: { status: 422, data: { message: "Refused." } },
+        };
+        axios.get.mockRejectedValueOnce(err500).mockResolvedValueOnce({
+          status: 200,
+          data: mealPayload({ id: 1, cancelled: true }),
+        });
+        s.setCancelled(1, true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(s.cancelledPending).toBe(false);
+
+        axios.mockRejectedValueOnce(secondErr);
+        s.setCancelled(1, true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(announceSpy).not.toHaveBeenCalled();
+        s.cancelMealRetry();
+      } finally {
+        announceSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("matches the status heading in every Close/Open and Cancel/Restore outcome and never announces two sentences at once", async () => {
+      vi.useFakeTimers();
+      try {
+        const closeCases = [
+          {
+            label: "Close -> cancelled",
+            payload: { closed: true, cancelled: true, reconciled: false },
+            expected: null,
+          },
+          {
+            label: "Close -> reconciled",
+            payload: { closed: true, cancelled: false, reconciled: true },
+            expected: null,
+          },
+          {
+            label: "Close -> closed",
+            payload: { closed: true, cancelled: false, reconciled: false },
+            expected: "Meal closed.",
+          },
+          {
+            label: "Open -> open",
+            payload: { closed: false, cancelled: false, reconciled: false },
+            expected: "Meal open.",
+          },
+        ];
+
+        for (const c of closeCases) {
+          const store = createDataStore({
+            mealProps: { closed: c.label === "Open -> open" },
+          });
+          stage(store, () => {
+            store.mealLoading = false;
+          });
+          toastStore.clearAll();
+          axios.get.mockResolvedValueOnce({
+            status: 200,
+            data: mealPayload({ id: 1, ...c.payload }),
+          });
+          store.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(toastStore.politeAnnouncement?.message ?? null, c.label).toBe(
+            c.expected,
+          );
+        }
+
+        const cancelCases = [
+          {
+            label: "Cancel -> cancelled",
+            payload: { cancelled: true, reconciled: false },
+            expected: "Dinner cancelled.",
+          },
+          {
+            label: "Cancel -> cancelled and reconciled",
+            payload: { cancelled: true, reconciled: true },
+            expected: "Dinner cancelled.",
+          },
+          {
+            label: "Cancel -> reconciled only (not cancelled)",
+            payload: { cancelled: false, reconciled: true },
+            expected: null,
+          },
+          {
+            label: "Restore -> open",
+            payload: { cancelled: false, reconciled: false },
+            expected: "Dinner restored.",
+          },
+        ];
+
+        for (const c of cancelCases) {
+          const store = createDataStore({
+            mealProps: { cancelled: c.label === "Restore -> open" },
+          });
+          stage(store, () => {
+            store.mealLoading = false;
+          });
+          toastStore.clearAll();
+          axios.get.mockResolvedValueOnce({
+            status: 200,
+            data: mealPayload({ id: 1, ...c.payload }),
+          });
+          store.setCancelled(1, c.label !== "Restore -> open");
+          await vi.advanceTimersByTimeAsync(0);
+          expect(toastStore.politeAnnouncement?.message ?? null, c.label).toBe(
+            c.expected,
+          );
+        }
+
+        // Two owed actions must announce at most once and agree with the status
+        // heading: "Dinner cancelled." if cancelled, nothing if reconciled and
+        // not cancelled, otherwise "Meal closed." or "Meal open." by closed.
+        const bothOwedCases = [
+          {
+            label: "Close 500 then Cancel 500 -> cancelled",
+            init: { closed: false, cancelled: false },
+            first: (s) => s.toggleClosed(),
+            second: (s) => s.setCancelled(1, true),
+            secondFails: true,
+            payload: { closed: true, cancelled: true, reconciled: false },
+            expectedCalls: ["Dinner cancelled."],
+          },
+          {
+            label: "Close 500 then Cancel 500 -> reconciled only",
+            init: { closed: false, cancelled: false },
+            first: (s) => s.toggleClosed(),
+            second: (s) => s.setCancelled(1, true),
+            secondFails: true,
+            payload: { closed: true, cancelled: false, reconciled: true },
+            expectedCalls: [],
+          },
+          {
+            label: "Close 500 then Cancel 500 -> not cancelled, closed",
+            init: { closed: false, cancelled: false },
+            first: (s) => s.toggleClosed(),
+            second: (s) => s.setCancelled(1, true),
+            secondFails: true,
+            payload: { closed: true, cancelled: false, reconciled: false },
+            expectedCalls: ["Meal closed."],
+          },
+          {
+            label: "Close 500 then Cancel 500 -> not cancelled, open",
+            init: { closed: false, cancelled: false },
+            first: (s) => s.toggleClosed(),
+            second: (s) => s.setCancelled(1, true),
+            secondFails: true,
+            payload: { closed: false, cancelled: false, reconciled: false },
+            expectedCalls: ["Meal open."],
+          },
+          {
+            label: "Cancel 500 then Close 200 -> not cancelled, closed",
+            init: { closed: false, cancelled: false },
+            first: (s) => s.setCancelled(1, true),
+            second: (s) => s.toggleClosed(),
+            secondFails: false,
+            payload: { closed: true, cancelled: false, reconciled: false },
+            expectedCalls: ["Meal closed."],
+          },
+          {
+            label: "Restore 500 then Close 500 -> not cancelled, closed",
+            init: { closed: false, cancelled: true },
+            first: (s) => s.setCancelled(1, false),
+            second: (s) => s.toggleClosed(),
+            secondFails: true,
+            payload: { closed: true, cancelled: false, reconciled: false },
+            expectedCalls: ["Meal closed."],
+          },
+        ];
+
+        for (const c of bothOwedCases) {
+          const store = createDataStore({ mealProps: c.init });
+          stage(store, () => {
+            store.mealLoading = false;
+          });
+          toastStore.clearAll();
+          const announceSpy = vi.spyOn(toastStore, "announce");
+          const err500 = { response: { status: 500 } };
+          expectLogged(err500);
+          axios.get.mockRejectedValueOnce(err500);
+          if (c.secondFails) {
+            expectLogged(err500);
+            axios.get.mockRejectedValueOnce(err500);
+          }
+          axios.get.mockResolvedValueOnce({
+            status: 200,
+            data: mealPayload({ id: 1, ...c.payload }),
+          });
+          c.first(store);
+          await vi.advanceTimersByTimeAsync(0);
+          c.second(store);
+          await vi.advanceTimersByTimeAsync(0);
+          if (c.secondFails) {
+            await vi.advanceTimersByTimeAsync(MEAL_REFETCH_RETRY_MS);
+          }
+          expect(
+            announceSpy.mock.calls.map((call) => call[0]),
+            c.label,
+          ).toEqual(c.expectedCalls);
+          announceSpy.mockRestore();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("ends closedPending and cancelledPending when the reload has to wait and no bills save or timer is active, and keeps the owed words until a reload succeeds", async () => {
+      vi.useFakeTimers();
+      try {
+        const mealWithCooks = (overrides = {}) =>
+          mealPayload({
+            id: 1,
+            residents: [
+              residentRow(11, "Bob R.", { short_name: "Bob" }),
+              residentRow(12, "Carol R.", { short_name: "Carol" }),
+            ],
+            bills: [
+              { resident_id: 11, amount: "25.50", no_cost: false },
+              { resident_id: 12, amount: "10.00", no_cost: false },
+            ],
+            ...overrides,
+          });
+
+        // 1. cookInTwoRows already happened before Close PATCH.
+        {
+          const store = createDataStore({ mealProps: { closed: false } });
+          store.loadData(mealWithCooks(), "server");
+          toastStore.clearAll();
+
+          const blank = blankRows(store)[0];
+          blank.setResident(11);
+          await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+          expect(store.billsPendingFor(1)).toBe(true);
+
+          axios.get.mockResolvedValueOnce({
+            status: 200,
+            data: mealWithCooks({ closed: true }),
+          });
+          store.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          // The load has not started, and no bills save or timer is waiting, so
+          // closedPending ends right away while owed words wait for a load.
+          expect(axios.get).not.toHaveBeenCalled();
+          expect(store.closedPending).toBe(false);
+          expect(toastStore.politeAnnouncement).toBeNull();
+
+          // Fixing the duplicate row calls afterBillsIdle, which reloads and announces.
+          blank.setResident("");
+          await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+          expect(toastStore.politeAnnouncement?.message).toBe("Meal closed.");
+        }
+
+        // 2. cookInTwoRows timer fires AFTER Close PATCH settled while waiting.
+        {
+          axios.get.mockReset();
+          const store = createDataStore({ mealProps: { closed: false } });
+          store.loadData(mealWithCooks(), "server");
+          toastStore.clearAll();
+
+          const blank = blankRows(store)[0];
+          blank.setResident(11);
+          // Timer is still running when Close PATCH settles.
+          store.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(store.closedPending).toBe(true);
+
+          // Timer fires, cookInTwoRows refuses without sending a save -> wait ends.
+          await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+          expect(store.closedPending).toBe(false);
+          expect(toastStore.politeAnnouncement).toBeNull();
+        }
+
+        // 3. Another row's bills save waits for an answer while a blank row is
+        // refused by cookInTwoRows: closedPending waits for that bills save
+        // and ends as soon as that save settles.
+        {
+          axios.get.mockReset();
+          const store = createDataStore({ mealProps: { closed: false } });
+          store.loadData(mealWithCooks(), "server");
+          toastStore.clearAll();
+
+          const blank = blankRows(store)[0];
+          blank.setResident(11);
+          await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+
+          let resolveBillsSave;
+          axios.mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                resolveBillsSave = resolve;
+              }),
+          );
+          billFor(store, 12).setAmount("15.00");
+          await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+          expect(resolveBillsSave).toBeDefined();
+
+          axios.mockResolvedValueOnce({ status: 200 });
+          store.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          // Carol's bills save has no answer yet, so closedPending waits.
+          expect(store.closedPending).toBe(true);
+
+          resolveBillsSave({
+            status: 200,
+            data: {
+              message: "Form submitted.",
+              bills: [
+                { resident_id: 11, amount: "25.50", no_cost: false },
+                { resident_id: 12, amount: "15.00", no_cost: false },
+              ],
+            },
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          // Now only the duplicate row that was refused on this device is left, so the wait ends.
+          expect(store.billsPendingFor(1)).toBe(true);
+          expect(store.closedPending).toBe(false);
+        }
+
+        // 4. cookInTwoRows happens while the Cancel PATCH waits for an answer.
+        {
+          axios.get.mockReset();
+          const store = createDataStore({ mealProps: { cancelled: false } });
+          store.loadData(mealWithCooks(), "server");
+          toastStore.clearAll();
+
+          let resolveCancelPatch;
+          axios.mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                resolveCancelPatch = resolve;
+              }),
+          );
+          store.setCancelled(1, true);
+          expect(store.cancelledPending).toBe(true);
+
+          const blank = blankRows(store)[0];
+          blank.setResident(11);
+          await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+          expect(store.billsPendingFor(1)).toBe(true);
+
+          resolveCancelPatch({ status: 200 });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(axios.get).not.toHaveBeenCalled();
+          expect(store.cancelledPending).toBe(false);
+          expect(toastStore.politeAnnouncement).toBeNull();
+
+          axios.get.mockResolvedValueOnce({
+            status: 200,
+            data: mealWithCooks({ cancelled: true }),
+          });
+          blank.setResident("");
+          await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+          expect(toastStore.politeAnnouncement?.message).toBe(
+            "Dinner cancelled.",
+          );
+        }
+
+        // 5. finishBillsSaves aborted by cookInTwoRows while closedPending waits.
+        {
+          axios.get.mockReset();
+          const store = createDataStore({ mealProps: { closed: false } });
+          store.loadData(mealWithCooks(), "server");
+          toastStore.clearAll();
+
+          const blank = blankRows(store)[0];
+          blank.setResident(11);
+          store.toggleClosed();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(store.closedPending).toBe(true);
+
+          const mayReload = await store.finishBillsSaves();
+          expect(mayReload).toBe(false);
+          expect(store.closedPending).toBe(false);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

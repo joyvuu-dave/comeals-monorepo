@@ -1,4 +1,13 @@
 import { useCallback, useEffect, useRef } from "react";
+import { flushSync } from "react-dom";
+
+// How long a confirm bar that is given armMs={CONFIRM_ARM_MS} waits before
+// Yes takes a press (a bar with no armMs does not wait), how long a cook
+// row's No cost switch ignores another press after Yes on "Erase ...?",
+// and how long Open / Close Meal or Cancel / Restore ignores a press after
+// its confirm bar closes by itself and moves focus to the button
+// (docs/challenges/0032-everyone-can-use-it.md, History, 2026-12-11).
+export const CONFIRM_ARM_MS = 400;
 
 // A yes/no bar for actions that deserve a pause before they happen.
 // The popup contract on this shared screen: the question does the
@@ -20,13 +29,15 @@ const ConfirmBar = ({
   onYes,
   onDismiss,
   returnFocusTo,
+  barRef: externalBarRef,
   armMs = 0,
   className = "",
 }) => {
   // performance.now(), not Date.now(): arming measures elapsed
   // time, and the wall clock can jump (NTP, a frozen test clock).
   const openedAtRef = useRef(performance.now());
-  const barRef = useRef(null);
+  const ownBarRef = useRef(null);
+  const barRef = externalBarRef || ownBarRef;
   const noButtonRef = useRef(null);
 
   useEffect(() => {
@@ -85,7 +96,7 @@ const ConfirmBar = ({
     if (shouldReturnFocus && returnFocusTo?.current) {
       returnFocusTo.current.focus();
     }
-  }, [onDismiss, returnFocusTo]);
+  }, [onDismiss, returnFocusTo, barRef]);
 
   useEffect(() => {
     const onMouseDown = (e) => {
@@ -104,7 +115,7 @@ const ConfirmBar = ({
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [onDismiss, dismissEscape]);
+  }, [onDismiss, dismissEscape, barRef]);
 
   return (
     <div
@@ -123,7 +134,16 @@ const ConfirmBar = ({
           className="button button-danger"
           onClick={() => {
             if (performance.now() - openedAtRef.current < armMs) return;
-            onYes();
+            // Write the state and store changes from onYes to the DOM
+            // before focusing the opener, so aria-disabled="true" and
+            // updated control values are already on the element when
+            // focusin fires for a screen reader.
+            flushSync(() => {
+              onYes();
+            });
+            if (returnFocusTo?.current) {
+              returnFocusTo.current.focus();
+            }
           }}
         >
           Yes

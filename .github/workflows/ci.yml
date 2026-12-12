@@ -491,7 +491,10 @@ jobs:
 
   node-e2e-tests:
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    # On 2026-12-12 this job needed about 26 minutes: 21 for the browser
+    # tests (641 tests, one worker) and 4 and a half for the screen-state
+    # measure. The limit was 25 then, so the job was stopped before its end.
+    timeout-minutes: 40
     # The admin Playwright project boots a real Rails server
     # (tests/admin/server.sh), so this job needs Ruby and Postgres in
     # addition to Node. The server script creates and seeds its own

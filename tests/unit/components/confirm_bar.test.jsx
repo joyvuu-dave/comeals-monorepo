@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { useRef, useState } from "react";
 import { render, screen, fireEvent, createEvent } from "@testing-library/react";
 import ConfirmBar from "../../../app/frontend/src/components/confirm_bar.jsx";
 
@@ -273,5 +274,141 @@ describe("ConfirmBar", () => {
         opener.remove();
       }
     });
+  });
+
+  describe("returning focus after Yes", () => {
+    function renderWithOpener(props = {}) {
+      const opener = document.createElement("button");
+      opener.textContent = "Opener";
+      document.body.appendChild(opener);
+      const utils = renderBar({ returnFocusTo: { current: opener }, ...props });
+      return {
+        opener,
+        cleanup() {
+          utils.unmount();
+          opener.remove();
+        },
+      };
+    }
+
+    it("returns focus to the opener after Yes", () => {
+      const { opener, cleanup } = renderWithOpener();
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+        expect(onYes).toHaveBeenCalledTimes(1);
+        expect(opener).toHaveFocus();
+      } finally {
+        cleanup();
+      }
+    });
+
+    it("leaves focus in the bar when Yes is pressed inside armMs", () => {
+      vi.useFakeTimers();
+      const { opener, cleanup } = renderWithOpener({ armMs: 400 });
+      try {
+        const noBtn = screen.getByRole("button", { name: "No" });
+        const yesBtn = screen.getByRole("button", { name: "Yes" });
+        expect(noBtn).toHaveFocus();
+
+        fireEvent.click(yesBtn);
+        expect(onYes).not.toHaveBeenCalled();
+        expect(noBtn).toHaveFocus();
+        expect(opener).not.toHaveFocus();
+
+        vi.advanceTimersByTime(401);
+        fireEvent.click(yesBtn);
+        expect(onYes).toHaveBeenCalledTimes(1);
+        expect(opener).toHaveFocus();
+      } finally {
+        cleanup();
+        vi.useRealTimers();
+      }
+    });
+
+    it("commits state updates from onYes to the DOM before focus arrives on the opener", () => {
+      function Host() {
+        const [asking, setAsking] = useState(true);
+        const [waiting, setWaiting] = useState(false);
+        const openerRef = useRef(null);
+        return (
+          <div>
+            <button
+              type="button"
+              ref={openerRef}
+              aria-disabled={waiting || undefined}
+            >
+              Action
+            </button>
+            {asking && (
+              <ConfirmBar
+                question="Do it?"
+                ariaLabel="Do it?"
+                onYes={() => {
+                  setAsking(false);
+                  setWaiting(true);
+                }}
+                onDismiss={() => setAsking(false)}
+                returnFocusTo={openerRef}
+              />
+            )}
+          </div>
+        );
+      }
+
+      render(<Host />);
+      const opener = screen.getByRole("button", { name: "Action" });
+      const seen = [];
+      opener.addEventListener("focusin", () => {
+        seen.push({
+          ariaDisabled: opener.getAttribute("aria-disabled"),
+          barPresent: Boolean(document.querySelector('[role="alertdialog"]')),
+        });
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+      expect(seen).toEqual([{ ariaDisabled: "true", barPresent: false }]);
+    });
+  });
+
+  it("closes on Escape and on a mouse press outside when the parent passes a new barRef", () => {
+    const opener = document.createElement("button");
+    opener.textContent = "Opener";
+    document.body.appendChild(opener);
+    const openerRef = { current: opener };
+    const firstBarRef = { current: null };
+    const secondBarRef = { current: null };
+    const utils = renderBar({
+      barRef: firstBarRef,
+      returnFocusTo: openerRef,
+    });
+    try {
+      expect(firstBarRef.current).not.toBeNull();
+      utils.rerender(
+        <ConfirmBar
+          question="Erase this?"
+          ariaLabel="Erase this?"
+          onYes={onYes}
+          onDismiss={onDismiss}
+          barRef={secondBarRef}
+          returnFocusTo={openerRef}
+        />,
+      );
+      expect(firstBarRef.current).toBeNull();
+      expect(secondBarRef.current).not.toBeNull();
+
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+      expect(opener).toHaveFocus();
+
+      onDismiss.mockClear();
+      fireEvent.mouseDown(screen.getByText("Erase this?"));
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      fireEvent.mouseDown(document.body);
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+    } finally {
+      utils.unmount();
+      opener.remove();
+    }
   });
 });

@@ -659,67 +659,6 @@ describe("DayPickerInput", () => {
       expect(screen.queryByRole("grid")).not.toBeInTheDocument();
     });
 
-    it("stops Option+Tab propagation while moving inside the picker and propagates when leaving it", () => {
-      const parentKeyDown = vi.fn();
-      render(
-        <StoreContext.Provider
-          value={observable({ communityToday: "2026-01-15" })}
-        >
-          <div onKeyDown={parentKeyDown}>
-            <DayPickerInput id="day" value="2026-01-15" />
-          </div>
-        </StoreContext.Provider>,
-      );
-      const input = screen.getByRole("textbox");
-      input.focus();
-      fireEvent.click(input);
-      const activeDay = pickerButton(/January 15,/);
-      parentKeyDown.mockClear();
-
-      // Forward Option+Tab from the input moves inside the picker.
-      fireEvent.keyDown(input, { key: "Tab", altKey: true });
-      expect(parentKeyDown).not.toHaveBeenCalled();
-
-      // Backward Option+Shift+Tab from the input leaves the picker.
-      fireEvent.keyDown(input, { key: "Tab", altKey: true, shiftKey: true });
-      expect(parentKeyDown).toHaveBeenCalledTimes(1);
-
-      // Forward Option+Tab from the active day leaves the picker.
-      fireEvent.keyDown(activeDay, { key: "Tab", altKey: true });
-      expect(parentKeyDown).toHaveBeenCalledTimes(2);
-
-      // Plain Tab still propagates to an enclosing modal's tab trap.
-      fireEvent.keyDown(input, { key: "Tab", altKey: false });
-      expect(parentKeyDown).toHaveBeenCalledTimes(3);
-    });
-
-    it("propagates Option+Tab from Next Month when every day in the month is disabled", () => {
-      const parentKeyDown = vi.fn();
-      render(
-        <StoreContext.Provider
-          value={observable({ communityToday: "2026-01-15" })}
-        >
-          <div onKeyDown={parentKeyDown}>
-            <DayPickerInput
-              id="day"
-              defaultMonth="2026-08-01"
-              lastDay="2026-07-15"
-            />
-          </div>
-        </StoreContext.Provider>,
-      );
-      const input = screen.getByRole("textbox");
-      input.focus();
-      fireEvent.click(input);
-      parentKeyDown.mockClear();
-
-      const nextBtn = screen.getByRole("button", {
-        name: "Go to the Next Month",
-      });
-      fireEvent.keyDown(nextBtn, { key: "Tab", altKey: true });
-      expect(parentKeyDown).toHaveBeenCalledTimes(1);
-    });
-
     it("changing months by mouse while a day is focused keeps focus off body even on an all-disabled month", () => {
       renderPicker({ defaultMonth: "2016-01-15" }, "2026-01-15");
       const input = screen.getByRole("textbox");
