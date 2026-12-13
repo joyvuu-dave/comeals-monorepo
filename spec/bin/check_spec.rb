@@ -21,7 +21,7 @@ RSpec.describe 'bin/check', bash_coverage: BashCoverage.new('spec/bin/check_spec
       'exec rails db:migrate:status' => reply("database: comeals_development\n\n up     20261019000000  Add thing\n"),
       'exec rubocop --parallel' => reply("Inspecting 512 files\n\n512 files inspected, no offenses detected\n"),
       'exec rubycritic *' => reply("Score: 84.61\n"),
-      'exec brakeman --no-pager -q' => reply(''),
+      'exec brakeman --no-pager -q --ensure-no-obsolete-ignore-entries' => reply(''),
       'exec fasterer' => reply("NOTE: RubyParser warning\n120 files inspected, 0 offenses detected\n"),
       'exec rails routes' => reply("meals GET /meals(.:format) api/v1/meals#index\n"),
       'exec debride *' => reply("These methods MIGHT not be called:\n"),
@@ -95,7 +95,7 @@ RSpec.describe 'bin/check', bash_coverage: BashCoverage.new('spec/bin/check_spec
   # curl: all of curl's answers.
   # steps: the step names to run only those, as CI does.
   def run_check(*steps, bundle: {}, npm: {}, curl: nil, git: {})
-    sandbox.fake('bundle', sandbox.answers(bundle_answers.merge(bundle)), notes: %w[RAILS_ENV])
+    sandbox.fake('bundle', sandbox.answers(bundle_answers.merge(bundle)), notes: %w[RAILS_ENV LOG_LEVEL COLOR])
     sandbox.fake('npm', sandbox.answers(npm_answers.merge(npm)), notes: %w[E2E_SKIP_BUILD])
     sandbox.fake('curl', sandbox.answers(curl || curl_answers, otherwise: 'exit 22'))
     sandbox.fake('git', sandbox.answers(git_answers.merge(git), otherwise: 'exit 1'))
@@ -180,9 +180,13 @@ RSpec.describe 'bin/check', bash_coverage: BashCoverage.new('spec/bin/check_spec
       expect(debride.args[5..]).to eq(%w[app lib db/seeds.rb config/initializers config/routes.rb])
       env = sandbox.calls_to('bundle').to_h { |call| [call.args[1..2].join(' '), call.env] }
       expect(env).to include('rails db:migrate:status' => { 'RAILS_ENV' => 'development' },
-                             'database_consistency' => { 'RAILS_ENV' => 'test' },
+                             'database_consistency' => { 'RAILS_ENV' => 'test', 'LOG_LEVEL' => 'DEBUG',
+                                                         'COLOR' => '0' },
                              'rake test:generate_fixtures' => { 'RAILS_ENV' => 'test' },
                              'annotaterb models' => { 'RAILS_ENV' => 'test' })
+      expect(sandbox.call_lines('bundle')).to include(
+        'bundle exec brakeman --no-pager -q --ensure-no-obsolete-ignore-entries'
+      )
       expect(sandbox.calls_to('npm').find { |call| call.args == %w[run test:e2e] }.env)
         .to eq('E2E_SKIP_BUILD' => '1')
     end
@@ -332,7 +336,9 @@ RSpec.describe 'bin/check', bash_coverage: BashCoverage.new('spec/bin/check_spec
         bundle: {
           'exec rubocop --parallel' => reply("app/models/meal.rb:3:5: C: Style/Thing: Use the other thing.\n  " \
                                              "meal.thing\n512 files inspected, 1 offense detected\n", status: 1),
-          'exec brakeman --no-pager -q' => reply("Security Warnings: 2\n+------+\n| SQL  |\n+------+\n", status: 3),
+          'exec brakeman --no-pager -q --ensure-no-obsolete-ignore-entries' => reply(
+            "Security Warnings: 2\n+------+\n| SQL  |\n+------+\n", status: 3
+          ),
           'exec fasterer' => reply("app/models/meal.rb:4 Hash#fetch with second argument is slower\n" \
                                    "120 files inspected, 1 offense detected\n", status: 1),
           'exec debride *' => reply("These methods MIGHT not be called:\n\nMeal\n  old_thing   app/models/meal.rb:9\n"),
@@ -387,7 +393,7 @@ RSpec.describe 'bin/check', bash_coverage: BashCoverage.new('spec/bin/check_spec
     it 'fails a tool that stopped before it printed its count' do
       result = run_check(
         bundle: {
-          'exec brakeman --no-pager -q' => reply("cannot parse\n", status: 1),
+          'exec brakeman --no-pager -q --ensure-no-obsolete-ignore-entries' => reply("cannot parse\n", status: 1),
           'exec fasterer' => reply("crashed\n", status: 1),
           'exec database_consistency' => reply("could not connect\n", status: 1),
           'exec srb tc' => reply("sorbet crashed\n", status: 1)
@@ -395,11 +401,121 @@ RSpec.describe 'bin/check', bash_coverage: BashCoverage.new('spec/bin/check_spec
       )
 
       expect(result.exitstatus).to eq(1)
+      expect(step_output(result.output, 'Brakeman')).to include('✗ Brakeman failed (exit 1)', 'cannot parse')
       expect(summary_line(result.output, 'Brakeman')).to eq('✗  Brakeman             ? warnings')
       expect(summary_line(result.output, 'Fasterer')).to eq('✗  Fasterer             no summary')
       expect(step_output(result.output, 'Fasterer')).to include('✗ fasterer produced no summary')
       expect(summary_line(result.output, 'Database consistency')).to eq('✗  Database consistency 0 disagreements')
       expect(summary_line(result.output, 'Sorbet')).to eq('✗  Sorbet               ? type error(s)')
+    end
+
+    it 'fails ESLint when npm prints a warning and exits 1' do
+      warning = "/app/a.jsx\n  12:6  warning  React Hook useEffect has a missing dependency  " \
+                "react-hooks/exhaustive-deps\n" \
+                "\n✖ 1 problem (0 errors, 1 warning)\n\nESLint found too many warnings (maximum: 0).\n"
+      result = run_check('eslint', npm: {
+                           'run lint' => reply("> comeals@2.0.0 lint\n> eslint . --max-warnings 0\n#{warning}",
+                                               status: 1)
+                         })
+
+      expect(result.exitstatus).to eq(1)
+      expect(step_output(result.output, 'ESLint'))
+        .to include('✗ Issues found', '12:6  warning  React Hook useEffect has a missing dependency')
+      expect(summary_line(result.output, 'ESLint')).to eq('✗  ESLint               issues found')
+    end
+
+    it 'fails Database consistency when the tool prints a warning and exits 0' do
+      warning = "Loaded configurations: .database_consistency.yml\n" \
+                'LengthConstraintChecker warning Meal name ' \
+                "column character limit is greater than the length validator allows\n"
+      result = run_check('database_consistency', bundle: { 'exec database_consistency' => reply(warning) })
+
+      expect(result.exitstatus).to eq(1)
+      expect(step_output(result.output, 'Database consistency'))
+        .to include('LengthConstraintChecker warning Meal name ' \
+                    'column character limit is greater than the length validator allows')
+      expect(summary_line(result.output, 'Database consistency')).to eq('✗  Database consistency 1 warnings')
+    end
+
+    it 'passes Database consistency when an ok line has the word warning in a column or model name' do
+      ok_line = "NullConstraintChecker ok Meal warning_note column is optional\n"
+      result = run_check('database_consistency', bundle: { 'exec database_consistency' => reply(ok_line) })
+
+      expect(result).to be_success, result.output
+      expect(summary_line(result.output, 'Database consistency'))
+        .to eq('✓  Database consistency models and schema agree')
+    end
+
+    it 'prints both fail and warning lines when Database consistency exits 1 with both' do
+      both = "NullConstraintChecker fail Meal date column is required\n" \
+             "LengthConstraintChecker warning Meal name column character limit is greater\n"
+      result = run_check('database_consistency', bundle: { 'exec database_consistency' => reply(both, status: 1) })
+
+      expect(result.exitstatus).to eq(1)
+      expect(step_output(result.output, 'Database consistency'))
+        .to include('NullConstraintChecker fail Meal date column is required',
+                    'LengthConstraintChecker warning Meal name column character limit is greater')
+      expect(summary_line(result.output, 'Database consistency')).to eq('✗  Database consistency 1 disagreements')
+    end
+
+    it 'fails Brakeman when the tool prints obsolete ignore entries and exits 0' do
+      obsolete = "== Overview ==\n\nErrors: 0\nSecurity Warnings: 0\n\n== Obsolete Ignore Entries ==\n\n" \
+                 "0000000000000000000000000000000000000000000000000000000000000000\n\nNo warnings found\n"
+      result = run_check('brakeman', bundle: {
+                           'exec brakeman --no-pager -q --ensure-no-obsolete-ignore-entries' => reply(obsolete)
+                         })
+
+      expect(result.exitstatus).to eq(1)
+      expect(step_output(result.output, 'Brakeman'))
+        .to include('== Obsolete Ignore Entries ==',
+                    '0000000000000000000000000000000000000000000000000000000000000000')
+      expect(summary_line(result.output, 'Brakeman')).to eq('✗  Brakeman             obsolete ignore entries')
+    end
+
+    it 'fails Brakeman when obsolete ignore entries exit 9 and prints the fingerprints' do
+      obsolete = "== Overview ==\n\nErrors: 0\nSecurity Warnings: 0\n\n== Obsolete Ignore Entries ==\n\n" \
+                 "0000000000000000000000000000000000000000000000000000000000000000\n\nNo warnings found\n\n" \
+                 "[Error] Obsolete ignore entries were found, exiting with an error code.\n"
+      result = run_check('brakeman', bundle: {
+                           'exec brakeman --no-pager -q --ensure-no-obsolete-ignore-entries' => reply(obsolete,
+                                                                                                      status: 9)
+                         })
+
+      expect(result.exitstatus).to eq(1)
+      expect(step_output(result.output, 'Brakeman'))
+        .to include('✗ Obsolete ignore entries found', '== Obsolete Ignore Entries ==',
+                    '0000000000000000000000000000000000000000000000000000000000000000')
+      expect(summary_line(result.output, 'Brakeman')).to eq('✗  Brakeman             obsolete ignore entries')
+    end
+
+    it 'names the security warnings and prints both sections when Brakeman finds warnings and obsolete entries' do
+      both = "== Overview ==\n\nErrors: 0\nSecurity Warnings: 2\n\n== Obsolete Ignore Entries ==\n\n" \
+             "0000000000000000000000000000000000000000000000000000000000000000\n\n== Warnings ==\n\n" \
+             "Confidence: High\nCategory: SQL Injection\n"
+      result = run_check('brakeman', bundle: {
+                           'exec brakeman --no-pager -q --ensure-no-obsolete-ignore-entries' => reply(both, status: 3)
+                         })
+
+      expect(result.exitstatus).to eq(1)
+      expect(step_output(result.output, 'Brakeman'))
+        .to include('✗ 2 security warning(s)', '== Obsolete Ignore Entries ==',
+                    '0000000000000000000000000000000000000000000000000000000000000000',
+                    '== Warnings ==', 'Category: SQL Injection')
+      expect(summary_line(result.output, 'Brakeman')).to eq('✗  Brakeman             2 warnings')
+    end
+
+    it 'names the errors when Brakeman reports a parse error and exits 7' do
+      parse_error = "== Overview ==\n\nErrors: 1\nSecurity Warnings: 0\n\n== Errors ==\n\n" \
+                    "Error: Could not parse app/models/meal.rb\nLocation: app/models/meal.rb:12\n\nNo warnings found\n"
+      result = run_check('brakeman', bundle: {
+                           'exec brakeman --no-pager -q --ensure-no-obsolete-ignore-entries' => reply(parse_error,
+                                                                                                      status: 7)
+                         })
+
+      expect(result.exitstatus).to eq(1)
+      expect(step_output(result.output, 'Brakeman'))
+        .to include('✗ 1 error(s) while scanning', '== Errors ==', 'Error: Could not parse app/models/meal.rb')
+      expect(summary_line(result.output, 'Brakeman')).to eq('✗  Brakeman             1 errors')
     end
 
     describe 'RubyCritic' do
@@ -544,17 +660,56 @@ RSpec.describe 'bin/check', bash_coverage: BashCoverage.new('spec/bin/check_spec
       expect(summary_line(result.output, 'Bundle budget')).to eq('✗  Bundle budget        over budget')
     end
 
-    it 'fails without measuring when the build fails' do
+    it 'fails without measuring and shows stdout when the build fails with no stderr' do
       result = run_check(npm: { 'run build' => reply("error during build\n", status: 1) })
 
       expect(sandbox.call_lines).not_to include('bin/bundle-budget')
-      expect(summary_line(result.output, 'Bundle budget')).to eq('✗  Bundle budget        over budget')
+      expect(step_output(result.output, 'Bundle budget')).to include('✗ Build failed', 'error during build')
+      expect(summary_line(result.output, 'Bundle budget')).to eq('✗  Bundle budget        build failed')
+    end
+
+    it 'fails without measuring and shows stderr when the build prints an error to stderr' do
+      failed_build = "#{sandbox.says("Build failed with 1 error:\nsrc/index.jsx:9:1\n")} >&2; exit 1"
+      result = run_check('bundle_budget', npm: { 'run build' => failed_build })
+
+      expect(result.exitstatus).to eq(1)
+      expect(sandbox.call_lines).not_to include('bin/bundle-budget')
+      expect(step_output(result.output, 'Bundle budget'))
+        .to include('✗ Build failed', 'Build failed with 1 error:', 'src/index.jsx:9:1')
+      expect(summary_line(result.output, 'Bundle budget')).to eq('✗  Bundle budget        build failed')
+    end
+
+    it 'is how the CI bundle-budget job runs the build and budget check' do
+      ci = YAML.safe_load_file(Rails.root.join('.github/workflows/ci.yml').to_s)
+      runs = ci['jobs']['bundle-budget']['steps'].filter_map { it['run'] }
+
+      expect(runs).to eq(['npm ci', 'bin/check bundle_budget'])
     end
 
     it 'says unknown when the passing output has no first-load line' do
       sandbox.fake_script('bin/bundle-budget')
 
       expect(summary_line(run_check.output, 'Bundle budget')).to eq('✓  Bundle budget        unknown gzipped')
+    end
+
+    it 'fails when the build prints a Vite or Rolldown warning to stderr and exits 0' do
+      warning = "[plugin builtin:vite-reporter] \n" \
+                "(!) Some chunks are larger than 700 kB after minification. Consider:\n"
+      build_with_warning = "#{sandbox.says("built in 3.2s\n")}; #{sandbox.says(warning)} >&2; exit 0"
+      result = run_check('bundle_budget', npm: { 'run build' => build_with_warning })
+
+      expect(result.exitstatus).to eq(1)
+      expect(step_output(result.output, 'Bundle budget'))
+        .to include('✗ Build warnings', 'Some chunks are larger than 700 kB after minification.')
+      expect(summary_line(result.output, 'Bundle budget')).to eq('✗  Bundle budget        build warnings')
+    end
+
+    it 'passes when a working build writes only blank lines to stderr' do
+      blank_stderr = "#{sandbox.says("built in 3.2s\n")}; #{sandbox.says("\n   \n")} >&2; exit 0"
+      result = run_check('bundle_budget', npm: { 'run build' => blank_stderr })
+
+      expect(result).to be_success, result.output
+      expect(summary_line(result.output, 'Bundle budget')).to eq('✓  Bundle budget        first load: 180.7 KB gzipped')
     end
   end
 

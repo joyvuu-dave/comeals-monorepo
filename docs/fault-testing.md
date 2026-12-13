@@ -106,6 +106,46 @@ on an old version is answered 409 "stale" and the page reloads (ADR
 0012). The storm client sends no version, like a page from before that
 check.
 
+Three other answers on a second send are also not counted as errors:
+
+- **503 from `DatabaseUnreachable`**: the server could not reach
+  PostgreSQL and tells the phone to send the request again.
+- **409 conflict ("Someone else was changing ... at the same time.
+  Nothing was saved. Try again.")**: PostgreSQL refused the second send
+  because another transaction ran at the same time (#320). When the
+  first send was saved (2xx), both `Faults::LossyTransport#call` and
+  `Faults::LossyTransport#send_again` send the request one more time,
+  and the report judges that last answer. When the first send was not
+  2xx, they do not send a third time. If that last answer is still one
+  of the four conflict messages, the report does not count it in either
+  the saved-write check or the settle check
+  (`settle_answered_differently`). A 409 with `"type": "stale"` or any
+  other message is still counted.
+- **400 "Meal is open. A cap can only be set on a closed meal." on
+  `PATCH /api/v1/meals/:id/max`**: left out only when the suite's own
+  write record (`Faults::LossyTransport#writes`, ordered by the
+  monotonic clock) shows another client sent a reopen
+  (`PATCH /api/v1/meals/:id/closed` with `closed: false`) of that meal
+  that was saved (2xx) or may have been saved (5xx, or a send that
+  raised an error, which has no finish time) overlapping the interval
+  from the first send's start to the judged send's finish (#343). That
+  reopen does not excuse the 400 if any client saved a close (2xx,
+  `closed: true`) of the same meal wholly after that reopen finished and
+  wholly before the judged send started. A 4xx reopen is not recorded
+  and does not excuse the 400. Without a matching reopen by another
+  client, the 400 is still counted. Limits of this check: the suite
+  knows when each client sent a request and got the answer, not when the
+  server ran it, so when a reopen and a cap send overlap in time the 400
+  is excused though the suite cannot know which ran first. A reopen
+  whose send raised an error has no finish time, so every later cap 400
+  on that meal from another client is left out for the rest of the run.
+  A close answered 5xx may have been saved, but only a close answered
+  2xx cancels an earlier reopen. Any 5xx reopen counts as maybe saved,
+  including 507 and the 503 "The server is busy right now. Nothing was
+  saved.", which saved nothing. A close that starts at the same clock
+  reading as the reopen finished, or finishes at the same clock reading
+  as the judged send started, does not cancel the reopen.
+
 ## What it found
 
 The first runs, on 2026-11-12:

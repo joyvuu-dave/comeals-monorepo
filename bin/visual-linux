@@ -43,8 +43,9 @@ SPECS="${*:-tests/e2e/visual.spec.js tests/admin/visual.spec.js}"
 # The image version must match @playwright/test. package-lock.json has
 # it without needing node_modules installed on the host (CI checks out
 # a bare tree).
-VERSION=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")
-IMAGE="mcr.microsoft.com/playwright:v${VERSION}-noble"
+# shellcheck source=bin/lib/playwright_image.sh
+. bin/lib/playwright_image.sh
+ensure_playwright_image "$PWD"
 
 # Rails for the admin pages, on the host. server.sh reads the port from
 # .env the way playwright.config.js does, so the container's browser and

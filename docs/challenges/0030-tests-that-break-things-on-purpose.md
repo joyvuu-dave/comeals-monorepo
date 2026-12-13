@@ -4,7 +4,7 @@ title: Tests that break the network, the database and the clock
 area: proof
 status: done
 opened: 2026-11-07
-reviewed: 2026-11-15
+reviewed: 2026-12-12
 watches:
   - docs/concurrency-testing.md
   - docs/fault-testing.md
@@ -50,3 +50,4 @@ Both options, faults first (David, 2026-11-12). The fault suite is `bin/faults`,
 - 2026-11-13: `bin/faults` found a close sent again after a settlement answered 400 for a close that was saved (#280). David chose option 1: on a settled meal, a write that sends the value the meal already has is answered as saved. It also found that its own settler ran at READ COMMITTED; fixed in the suite.
 - 2026-11-13: David decided the Idempotency-Key stays optional for now. A page loaded before keys were added sends none, so requiring one would refuse those pages' writes. To look at again once every phone has loaded a newer page.
 - 2026-11-14: David chose two of the gaps. First, a settle sent again under faults: the suite now plants a row of settleable dinners and a settle phone settles them one by one, with every answer lost once. Its first run found no bug in the app. The check first compared the two answers as text, and the stored answer comes back from `jsonb` with its keys in another order, so it compares parsed JSON. Second, a full disk: a write that hits PostgreSQL's `disk_full` error was answered 500, so the page said "The server had a problem" and treated the write as maybe saved. Nothing was saved: the error rolls the write back, and no write runs a query after its commit. David chose 507 Insufficient Storage with "nothing was saved" (2026-11-15), for API paths only; admin keeps the error page. Pusher, mail and the database server's clock are left as they are.
+- 2026-12-12: The fault report got two more rules for a refusal on a second send. For #343, David chose that the cap 400 "Meal is open" is not counted when the suite's own record shows that another client reopened that meal between the two sends. As built, the record counts a reopen that was saved or may have been saved, and does not count a reopen when a saved close came after it and before the judged send. For #320, when the first send was saved (2xx) and the second gets a conflict 409, the pretend phone sends once more, and the report does not count a last answer that is still a conflict 409, as it already does not count a 503 that says the database could not be reached. David was told and has not objected.

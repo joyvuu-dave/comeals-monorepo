@@ -209,7 +209,8 @@ module Faults
       problems += kinds(wrong)
       # The checks read through the server too, with no answer lost.
       problems += Storm::Checks.call(plan: @plan, transport: @plain)
-      problems += Faults::Report.error_for_a_saved_write(@transport.resends + @settle_transport.resends)
+      problems += Faults::Report.error_for_a_saved_write(@transport.resends + @settle_transport.resends,
+                                                         writes: @transport.writes + @settle_transport.writes)
       problems += Faults::Report.settle_answered_differently(@settle_transport.resends)
       problems += settle_phone_problems
       problems += Faults::Report.saved_twice

@@ -1,0 +1,124 @@
+#!/usr/bin/env node
+// Runs `docker pull --quiet <image>` with a time limit, so Playwright
+// scripts do not need the GNU `timeout` command (which a Mac may lack).
+//
+// Usage:
+//   bin/playwright-pull --check <limit-minutes>
+//   bin/playwright-pull <limit-minutes> <kill-after-seconds> <image>
+//
+// With --check, checks that <limit-minutes> is a finite number above 0:
+// exits 0 with no output when valid, or prints a message and exits 2.
+//
+// Otherwise, starts `docker pull --quiet <image>` with the same stdin,
+// stdout and stderr. After <limit-minutes>, sends TERM to docker and
+// starts a second wait of <kill-after-seconds>; if docker is still
+// running after that wait, sends KILL; exits 124. When this script gets
+// INT or TERM, it sends the same signal to docker, starts the kill wait,
+// and ends by that same signal once docker ends.
+//
+// Exit codes: 0 = pulled, 124 = ran out of time, 2 = bad arguments,
+// otherwise docker's exit code (or 1 when docker could not start or was
+// ended by another signal).
+
+const { spawn } = require("node:child_process");
+
+function positiveNumber(raw, name) {
+  const value = Number(raw);
+  if (
+    !/^(?:\d+\.?\d*|\.\d+)$/.test(raw || "") ||
+    !Number.isFinite(value) ||
+    value <= 0
+  ) {
+    console.error(`${name} must be a number above 0 (got: ${raw || ""}).`);
+    process.exit(2);
+  }
+  return value;
+}
+
+if (process.argv[2] === "--check") {
+  if (process.argv.length !== 4) {
+    console.error("Usage: bin/playwright-pull --check <limit-minutes>");
+    process.exit(2);
+  }
+  positiveNumber(process.argv[3], "PLAYWRIGHT_PULL_MINUTES");
+  process.exit(0);
+}
+
+// A Node timer holds at most 2^31 - 1 ms, about 24.8 days. Node turns a
+// longer one into 1 ms, which would end the pull at once. So a longer
+// limit is cut to that.
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
+const [, , minutesArg, killAfterArg, image] = process.argv;
+const limitMs = Math.min(
+  positiveNumber(minutesArg, "PLAYWRIGHT_PULL_MINUTES") * 60_000,
+  LONGEST_TIMER_MS,
+);
+const killAfterMs = Math.min(
+  positiveNumber(killAfterArg, "kill-after seconds") * 1000,
+  LONGEST_TIMER_MS,
+);
+if (!image) {
+  console.error(
+    "Usage: bin/playwright-pull <limit-minutes> <kill-after-seconds> <image>",
+  );
+  process.exit(2);
+}
+
+let child = null;
+let timedOut = false;
+let receivedSignal = null;
+
+// Sets one kill timer each time it is called. A second timer does no harm:
+// the first timer still ends docker at its time, and this script ends as
+// soon as docker ends.
+function startKillTimer() {
+  setTimeout(() => {
+    child.kill("SIGKILL");
+  }, killAfterMs);
+}
+
+// Set the handlers before spawn so a signal cannot end this script between
+// starting docker and setting the handlers. spawn runs synchronously right
+// below, so child is always set before the event loop runs a handler.
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    receivedSignal = signal;
+    child.kill(signal);
+    startKillTimer();
+  });
+}
+
+child = spawn("docker", ["pull", "--quiet", image], {
+  stdio: "inherit",
+});
+
+setTimeout(() => {
+  timedOut = true;
+  child.kill("SIGTERM");
+  startKillTimer();
+}, limitMs);
+
+child.on("error", (err) => {
+  console.error(`Could not start docker pull: ${err.message}`);
+  process.exit(1);
+});
+
+child.on("exit", (code, signal) => {
+  if (receivedSignal) {
+    // End by the signal this script got, so the shell that called it sees
+    // a stop by a signal and starts no second pull.
+    process.removeAllListeners(receivedSignal);
+    process.kill(process.pid, receivedSignal);
+    // Stop here: the signal may take a moment to end the process, and the
+    // exits below must not run.
+    return;
+  }
+  if (timedOut) {
+    process.exit(124);
+  }
+  if (signal) {
+    process.exit(1);
+  }
+  process.exit(code);
+});

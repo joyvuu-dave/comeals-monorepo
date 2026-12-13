@@ -215,24 +215,47 @@ check_rubycritic() {
   fi
 }
 
+brakeman_details() {
+  local details
+  details=$(echo "$1" | sed -nE '/^(\+---|== (Obsolete Ignore Entries|Errors|Warnings) ==)/,$ p' | head -30)
+  if [ -n "$details" ]; then
+    echo "$details"
+  else
+    echo "$1" | tail -10
+  fi
+}
+
 check_brakeman() {
   step "Brakeman"
 
   local output exit_code=0
-  output=$(bundle exec brakeman --no-pager -q 2>&1) || exit_code=$?
+  output=$(bundle exec brakeman --no-pager -q --ensure-no-obsolete-ignore-entries 2>&1) || exit_code=$?
 
-  local warnings
-  warnings=$(echo "$output" | grep -oE 'Security Warnings: [0-9]+' | grep -oE '[0-9]+')
-  warnings="${warnings:-?}"
+  local warnings errors has_obsolete=0
+  warnings=$(echo "$output" | grep -oE '^Security Warnings: [0-9]+' | head -1 | grep -oE '[0-9]+')
+  errors=$(echo "$output" | grep -oE '^Errors: [0-9]+' | head -1 | grep -oE '[0-9]+')
+  echo "$output" | grep -q '^== Obsolete Ignore Entries ==' && has_obsolete=1
 
-  if [ "$exit_code" -eq 0 ]; then
+  if [ "$exit_code" -eq 0 ] && [ "$has_obsolete" -eq 0 ]; then
     pass "No security warnings"
     record "Brakeman" "PASS" "0 warnings"
-  else
-    fail "$warnings security warning(s)"
-    echo "$output" | sed -n '/^+---/,$ p' | head -30
-    record "Brakeman" "FAIL" "$warnings warnings"
+    return
   fi
+
+  if [ "${warnings:-0}" -gt 0 ]; then
+    fail "$warnings security warning(s)"
+    record "Brakeman" "FAIL" "$warnings warnings"
+  elif [ "${errors:-0}" -gt 0 ]; then
+    fail "$errors error(s) while scanning"
+    record "Brakeman" "FAIL" "$errors errors"
+  elif [ "$has_obsolete" -eq 1 ]; then
+    fail "Obsolete ignore entries found"
+    record "Brakeman" "FAIL" "obsolete ignore entries"
+  else
+    fail "Brakeman failed (exit $exit_code)"
+    record "Brakeman" "FAIL" "${warnings:-?} warnings"
+  fi
+  brakeman_details "$output"
 }
 
 # fasterer suggests faster forms of common Ruby idioms. Two rules are off
@@ -290,21 +313,29 @@ check_debride() {
 # with the database's constraints, indexes and foreign keys. It reads the
 # test database, which every worktree has migrated (the development one
 # may be behind). Each disabled check in .database_consistency.yml says why.
+# LOG_LEVEL=DEBUG makes SimpleWriter print warning reports (such as
+# LengthConstraintChecker), which it otherwise skips while exiting 0.
+# COLOR=0 keeps color codes out of those lines.
 check_database_consistency() {
   step "Database consistency"
 
   local output exit_code=0
-  output=$(RAILS_ENV=test bundle exec database_consistency 2>&1) || exit_code=$?
+  output=$(COLOR=0 LOG_LEVEL=DEBUG RAILS_ENV=test bundle exec database_consistency 2>&1) || exit_code=$?
 
-  local failures
+  local failures warnings
   failures=$(echo "$output" | grep -cE '^[A-Za-z]+Checker fail ')
+  warnings=$(echo "$output" | grep -cE '^[A-Za-z]+Checker warning ')
 
-  if [ "$exit_code" -eq 0 ] && [ "$failures" -eq 0 ]; then
+  if [ "$exit_code" -eq 0 ] && [ "$failures" -eq 0 ] && [ "$warnings" -eq 0 ]; then
     pass "Models and schema agree"
     record "Database consistency" "PASS" "models and schema agree"
+  elif [ "$exit_code" -eq 0 ] && [ "$failures" -eq 0 ]; then
+    fail "$warnings warning(s) from database_consistency"
+    echo "$output" | grep -E '^[A-Za-z]+Checker warning ' | head -20
+    record "Database consistency" "FAIL" "$warnings warnings"
   else
     fail "$failures check(s) where a model and the schema disagree"
-    echo "$output" | grep -E 'Checker fail ' | head -20
+    echo "$output" | grep -E '^[A-Za-z]+Checker (fail|warning) ' | head -20
     record "Database consistency" "FAIL" "$failures disagreements"
   fi
 }
@@ -534,8 +565,32 @@ check_tla() {
 check_bundle_budget() {
   step "Bundle budget"
 
-  local output exit_code=0
-  output=$(npm run build 2>&1 && bin/bundle-budget 2>&1) || exit_code=$?
+  local build_out build_err output="" exit_code=0
+  build_out=$(mktemp)
+  build_err=$(mktemp)
+  # Vite and Rolldown write build warnings to stderr and still exit 0.
+  if ! npm run build >"$build_out" 2>"$build_err"; then
+    fail "Build failed"
+    if grep -q '[^[:space:]]' "$build_err"; then
+      sed -n '1,30p' "$build_err"
+    else
+      tail -n 30 "$build_out"
+    fi
+    rm -f "$build_out" "$build_err"
+    record "Bundle budget" "FAIL" "build failed"
+    return
+  fi
+
+  if grep -q '[^[:space:]]' "$build_err"; then
+    fail "Build warnings"
+    sed -n '1,30p' "$build_err"
+    rm -f "$build_out" "$build_err"
+    record "Bundle budget" "FAIL" "build warnings"
+    return
+  fi
+  rm -f "$build_out" "$build_err"
+
+  output=$(bin/bundle-budget 2>&1) || exit_code=$?
 
   local summary
   summary=$(echo "$output" | grep -oE 'first load: [0-9.]+ KB' || echo "unknown")

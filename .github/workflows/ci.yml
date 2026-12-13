@@ -223,7 +223,7 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           bundler-cache: true
-      - run: bundle exec brakeman --no-pager -q
+      - run: bundle exec brakeman --no-pager -q --ensure-no-obsolete-ignore-entries
       - run: bundle exec bundle audit check --update
 
   # The same quality gate bin/check runs: complexity, duplication, and
@@ -426,8 +426,7 @@ jobs:
           node-version-file: package.json
           cache: npm
       - run: npm ci
-      - run: npm run build
-      - run: bin/bundle-budget
+      - run: bin/check bundle_budget
 
   # The mocked E2E fixtures are generated from the real API
   # (rake test:generate_fixtures). Regenerate and fail on any diff: a
