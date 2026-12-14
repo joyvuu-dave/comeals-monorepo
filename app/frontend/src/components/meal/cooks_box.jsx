@@ -8,6 +8,7 @@ import {
 import { observer } from "mobx-react-lite";
 import { useStore } from "../../helpers/store_context";
 import {
+  focusedCookRowId,
   useRemovedCookRowFocus,
   useRowConfirmFocus,
 } from "../../helpers/cooks_focus";
@@ -473,6 +474,18 @@ const CooksBox = observer(() => {
   const rowElsRef = useRef(new Map());
   const bills = Array.from(store.bills.values());
   const mealId = store.meal?.id ?? null;
+
+  useLayoutEffect(() => {
+    const reader = () => focusedCookRowId(rowElsRef.current);
+    store.setFocusedCookRowReader(reader);
+    return () => {
+      // Clear only when the store still holds this CooksBox's reader, so
+      // unmounting an older CooksBox does not remove a newer one's reader.
+      if (store.readFocusedCookRowId === reader) {
+        store.setFocusedCookRowReader(null);
+      }
+    };
+  }, [store]);
 
   useRemovedCookRowFocus(
     headingRef,

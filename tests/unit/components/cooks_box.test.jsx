@@ -78,12 +78,14 @@ function makeStore(bills, overrides = {}) {
       ]),
       saveBillRowNow: vi.fn(),
       restartBillRowWait: vi.fn(),
+      setFocusedCookRowReader: vi.fn(),
       cookTakenByAnotherRow: () => false,
       ...overrides,
     },
     {
       saveBillRowNow: false,
       restartBillRowWait: false,
+      setFocusedCookRowReader: false,
       cookTakenByAnotherRow: false,
     },
   );
@@ -2003,6 +2005,115 @@ describe("CooksBox", () => {
       expect(toastStore.politeAnnouncement).toBeNull();
     });
 
+    it("keeps focus on the second empty row's cook menu when another person adds a cook, including with the window in the background", () => {
+      const store = mountReal({
+        bills: [{ resident_id: 11, amount: "25.50", no_cost: false }],
+      });
+
+      const menusBefore = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      });
+      expect(menusBefore).toHaveLength(3);
+      const secondEmptyMenu = menusBefore[2];
+      expect(secondEmptyMenu).toHaveValue("");
+      secondEmptyMenu.focus();
+      expect(document.activeElement).toBe(secondEmptyMenu);
+
+      // Simulate the browser window going to the background: window gets blur,
+      // while document.activeElement stays on the cook menu.
+      window.dispatchEvent(new Event("blur"));
+      expect(document.activeElement).toBe(secondEmptyMenu);
+
+      toastStore.clearAll();
+      act(() => {
+        store.loadData(
+          mealJson({
+            bills: [
+              { resident_id: 11, amount: "25.50", no_cost: false },
+              { resident_id: 12, amount: "10.00", no_cost: false },
+            ],
+          }),
+          "server",
+        );
+      });
+
+      const menusAfter = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      });
+      expect(menusAfter).toHaveLength(3);
+      expect(menusAfter[0]).toHaveValue("11");
+      expect(menusAfter[1]).toHaveValue("12");
+      expect(menusAfter[2]).toBe(secondEmptyMenu);
+      expect(menusAfter[2]).toHaveValue("");
+      expect(document.activeElement).toBe(secondEmptyMenu);
+      expect(screen.getByRole("heading", { name: "Cooks" })).not.toHaveFocus();
+      expect(toastStore.politeAnnouncement).toBeNull();
+    });
+
+    it("clears the focused-row reader when CooksBox unmounts", () => {
+      const store = createDataStore({ mealProps: { closed: false } });
+      store.loadData(
+        mealJson({
+          bills: [{ resident_id: 11, amount: "25.50", no_cost: false }],
+        }),
+        "server",
+      );
+      const view = renderBox(store);
+      expect(typeof store.readFocusedCookRowId).toBe("function");
+
+      view.unmount();
+      expect(store.readFocusedCookRowId).toBeNull();
+    });
+
+    it("leaves a newer CooksBox's focused-row reader in the store when an earlier CooksBox unmounts", () => {
+      const store = createDataStore({ mealProps: { closed: false } });
+      store.loadData(
+        mealJson({
+          bills: [{ resident_id: 11, amount: "25.50", no_cost: false }],
+        }),
+        "server",
+      );
+
+      const first = renderBox(store);
+      const firstReader = store.readFocusedCookRowId;
+      const second = renderBox(store);
+      const secondReader = store.readFocusedCookRowId;
+      expect(typeof firstReader).toBe("function");
+      expect(typeof secondReader).toBe("function");
+      expect(secondReader).not.toBe(firstReader);
+
+      first.unmount();
+      expect(store.readFocusedCookRowId).toBe(secondReader);
+
+      const secondMenusBefore = second.getAllByRole("combobox", {
+        name: "Select meal cook",
+      });
+      const secondEmptyMenu = secondMenusBefore[2];
+      secondEmptyMenu.focus();
+      expect(document.activeElement).toBe(secondEmptyMenu);
+
+      act(() => {
+        store.loadData(
+          mealJson({
+            bills: [
+              { resident_id: 11, amount: "25.50", no_cost: false },
+              { resident_id: 12, amount: "10.00", no_cost: false },
+            ],
+          }),
+          "server",
+        );
+      });
+
+      const secondMenusAfter = second.getAllByRole("combobox", {
+        name: "Select meal cook",
+      });
+      expect(secondMenusAfter).toHaveLength(3);
+      expect(secondMenusAfter[2]).toBe(secondEmptyMenu);
+      expect(document.activeElement).toBe(secondEmptyMenu);
+      expect(second.getByRole("heading", { name: "Cooks" })).not.toHaveFocus();
+      second.unmount();
+    });
+
     it("does not throw or move focus to Cooks heading when leaving the meal after a reload", () => {
       const store = mountReal();
       const bobNoCost = screen.getByRole("checkbox", {
@@ -2684,8 +2795,9 @@ describe("CooksBox", () => {
       ).not.toBeChecked();
     });
 
-    // Kills U8: useLayoutEffect checks `if (bill.no_cost)` so turning No cost
-    // off by typing ".5" keeps ".5" instead of replacing it with "0.5".
+    // Turning No cost off by typing ".5" must keep ".5" instead of replacing it
+    // with "0.5". Without the `if (bill.no_cost)` check in useLayoutEffect,
+    // clearing No cost drops the typed text and formats the number.
     it("keeps leading-dot text like .5 when typing turns No cost off on a No cost row", () => {
       server.stored[1] = { [BOB]: { amount: "0.0", no_cost: true } };
       mountWithServer();
@@ -2703,8 +2815,9 @@ describe("CooksBox", () => {
       ).not.toBeChecked();
     });
 
-    // Kills M19: rowChangedSince checks cookId too, closing an open Erase
-    // question if the row's cook changes.
+    // rowChangedSince checks cookId as well as amount and no_cost. Without
+    // checking cookId, an open Erase question stays open when the row's cook
+    // changes.
     it("closes an open Erase question when the row's cook changes", () => {
       const bill = makeBill({
         id: "1",
@@ -2744,7 +2857,8 @@ describe("CooksBox", () => {
       expect(screen.queryByRole("alertdialog")).toBeNull();
     });
 
-    // Kills M21: rowChangedSince checks no_cost even when amount stays zero.
+    // rowChangedSince checks no_cost even when amount stays zero. Without that
+    // check, an open question stays open after another person turns No cost on.
     it("closes a retired-cook question when a reload turns No cost on while amount stays zero", () => {
       const baseMealForm = server.mealForm;
       server.mealForm = (mealId) => {
@@ -2776,8 +2890,9 @@ describe("CooksBox", () => {
       ).toBeNull();
     });
 
-    // Kills M22: askingToRemoveCook checks pickRemovesBillOnlyAdminCanAddBack
-    // so reactivating a retired cook closes the stale "only an admin" question.
+    // askingToRemoveCook checks pickRemovesBillOnlyAdminCanAddBack. Without
+    // that check, reactivating a retired cook leaves the old "only an admin"
+    // question open.
     it("closes a retired-cook question when a reload reactivates that cook", () => {
       let carolActive = false;
       const baseMealForm = server.mealForm;
@@ -2812,8 +2927,9 @@ describe("CooksBox", () => {
       ).toBeNull();
     });
 
-    // Kills M29: switching to another meal must not treat the previous meal's
-    // rows as removed cooks from the same meal.
+    // Switching to another meal must not treat the previous meal's rows as
+    // removed cooks from the same meal. Without checking the meal id, focus
+    // moves to the Cooks heading and a message is announced on a meal switch.
     it("does not move focus to Cooks heading or announce when switching to another meal", async () => {
       server.stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
       server.stored[2] = { [CAROL]: { amount: "20.0", no_cost: false } };
@@ -2834,10 +2950,9 @@ describe("CooksBox", () => {
       expect(toastStore.politeAnnouncement).toBeNull();
     });
 
-    // Kills M30: deliberately clicking Yes on a retired-cook question (which
-    // flushes synchronously while focus is still on the Yes button) must not
-    // arm the 400 ms self-close guard on the cook menu, so the person can
-    // immediately undo their pick.
+    // Clicking Yes on a retired-cook question flushes while focus is still on
+    // the Yes button. It must not start the 400 ms guard on the cook menu, or
+    // the person cannot immediately undo the pick.
     it("does not arm the self-close guard when the person clicks Yes on a retired-cook question", () => {
       const baseMealForm = server.mealForm;
       server.mealForm = (mealId) => {
@@ -2873,8 +2988,8 @@ describe("CooksBox", () => {
       expect(carolMenu).toHaveValue(String(CAROL));
     });
 
-    // Kills M31: when a meal freezes while focus is inside an open question,
-    // useRowConfirmFocus must not try to focus the disabled opener control.
+    // When a meal freezes while focus is inside an open question,
+    // useRowConfirmFocus must not focus the disabled control that opened it.
     it("does not focus the disabled No cost switch when the meal freezes while its question is open", () => {
       server.stored[1] = { [BOB]: { amount: "25.50", no_cost: false } };
       const store = mountWithServer();

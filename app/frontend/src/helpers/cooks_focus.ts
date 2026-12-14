@@ -7,6 +7,19 @@ export interface CookRowInfo {
   cook: { id: number; name: string } | null;
 }
 
+// Returns the id of the cook row whose element contains document.activeElement,
+// or null when no cook row holds the focus. Shared by loadData (which keeps a
+// focused empty row when at least one empty row is needed) and
+// useRemovedCookRowFocus so both always agree.
+export function focusedCookRowId(
+  rowEls: ReadonlyMap<string, HTMLElement>,
+): string | null {
+  for (const [id, el] of rowEls) {
+    if (el.contains(document.activeElement)) return id;
+  }
+  return null;
+}
+
 // Moves focus to the "Cooks" heading when a row is removed on a reload of the
 // same meal while focus is inside that row or inside its open ConfirmBar.
 // Announces "<cook name> is no longer a cook for this meal." through the polite
@@ -30,12 +43,13 @@ export function useRemovedCookRowFocus(
   const sameMeal = mealId !== null && prevRef.current.mealId === mealId;
   let removedFocusedRow: CookRowInfo | null = null;
   if (sameMeal) {
-    const currentIds = new Set(rows.map((row) => row.id));
-    for (const prevRow of prevRef.current.rows) {
-      if (currentIds.has(prevRow.id)) continue;
-      if (rowElsRef.current.get(prevRow.id)!.contains(document.activeElement)) {
-        removedFocusedRow = prevRow;
-        break;
+    const focusedId = focusedCookRowId(rowElsRef.current);
+    if (focusedId !== null && !rows.some((row) => row.id === focusedId)) {
+      for (const prevRow of prevRef.current.rows) {
+        if (prevRow.id === focusedId) {
+          removedFocusedRow = prevRow;
+          break;
+        }
       }
     }
   }

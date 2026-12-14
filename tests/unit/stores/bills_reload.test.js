@@ -509,10 +509,10 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     expect(mealFetches()).toBe(1);
   });
 
-  // Finding 3: an earlier visit's read of the copy on the device can finish
-  // after the person came back to the same meal and typed. That old copy must
-  // be ignored so it neither wipes the typed cost nor leaves a 2-second wait
-  // to fire on a removed row.
+  // An earlier visit's read of the copy on the device can finish after the
+  // person came back to the same meal and typed. That old copy must be
+  // ignored so it does not clear the typed cost or leave a 2-second wait to
+  // fire on a removed row.
   it("ignores a late copy from the device asked for on an earlier visit so a typed cost is not lost and its wait does not throw", async () => {
     stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
     const staleCachedMeal1 = server.mealForm(1);
@@ -566,7 +566,7 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     stubAction(store, "loadMonthAsync");
     store.switchMeals(1);
 
-    // Server answer lands for this visit before the device read finishes.
+    // Server answer arrives for this visit before the device read finishes.
     store.loadDataAsync();
     await vi.advanceTimersByTimeAsync(0);
     expect(rowOf(store, BOB).amount).toBe("99.00");
@@ -655,10 +655,10 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     expect(rowOf(store, CAROL)?.amount).toBe("22.00");
   });
 
-  // Kills T23: leaving meal 1 for meal 2 and coming back to meal 1 before
-  // meal 2's server fetch answers must still reject meal 1's earlier-visit
-  // device copy, because switchMeals bumps mealDeviceReads even without a
-  // server load in between.
+  // Leaving meal 1 for meal 2 and coming back to meal 1 before meal 2's
+  // server fetch answers must still ignore meal 1's earlier-visit device
+  // copy. Without bumping mealDeviceReads in switchMeals, the old copy
+  // overwrites the newer copy when no server load ran in between.
   it("ignores a late device copy after leaving meal 1 for meal 2 and returning before meal 2 answered", async () => {
     stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
     const staleMeal1Copy = server.mealForm(1);
@@ -704,10 +704,9 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     expect(mealFetches(1)).toBe(1);
   });
 
-  // Part U (reader's new concern 1 / Q4.2a): a guest add sent before leaving
-  // dinner 1 can answer after returning. The device copy must not be read
-  // while that request waits, so a stale copy cannot wipe the guest or unlock
-  // the screen.
+  // A guest add sent before leaving dinner 1 can answer after returning. The
+  // device copy must not be read while that request waits, so an old copy
+  // cannot remove the guest or unlock the screen.
   it("does not load a stale device copy that wipes a guest whose add just answered for the same dinner", async () => {
     const store = createStore();
     const staleCopy = server.mealForm(1);
@@ -761,8 +760,8 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     expect(resolveDeviceRead).toBeNull();
   });
 
-  // Part U (check finding 3 / Q4.2b): a sign-up answering as the network drops
-  // must not leave the stale pre-signup device copy on screen with no retry banner.
+  // A sign-up answering as the network drops must not leave the old
+  // pre-signup device copy on screen with no retry banner.
   it("does not show a stale device copy with no retry banner when a sign-up answers for the same dinner as the network drops", async () => {
     expectConsole("error", /^Error: no response received from server\./);
     const store = createStore();
@@ -808,8 +807,8 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     expect(resolveDeviceRead).toBeNull();
   });
 
-  // Part U: a close request still on its way when returning to dinner 1 must
-  // skip the device copy so an old open copy cannot overwrite it or hide failure.
+  // A close request still on its way when returning to dinner 1 must skip
+  // the device copy so an old open copy cannot overwrite it or hide failure.
   it("does not load a stale device copy while an open or close request for the same dinner is on its way", async () => {
     const store = createStore();
     const staleOpenCopy = server.mealForm(1);
@@ -850,8 +849,8 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     expect(resolveDeviceRead).toBeNull();
   });
 
-  // Part U: a cancel request still on its way when returning to dinner 1 must
-  // skip the device copy so an old uncancelled copy cannot unlock controls.
+  // A cancel request still on its way when returning to dinner 1 must skip
+  // the device copy so an old uncancelled copy cannot unlock controls.
   it("does not load a stale device copy while a cancel or restore request for the same dinner is on its way", async () => {
     const store = createStore();
     const staleUncancelledCopy = server.mealForm(1);
@@ -892,9 +891,9 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     expect(resolveDeviceRead).toBeNull();
   });
 
-  // Part U: a sign-up answer that arrived while the person was on dinner 2
-  // leaves dinner 1 in signupReloadsWanted. Coming back must skip the stale
-  // device copy both with a slow server and when offline.
+  // A sign-up answer that arrived while the person was on dinner 2 leaves
+  // dinner 1 in signupReloadsWanted. Coming back must skip the old device
+  // copy both with a slow server and when offline.
   it("does not load a stale device copy when returning to a dinner whose sign-up answered while away", async () => {
     expectConsole("error", /^Error: no response received from server\./);
     const store = createStore();
@@ -944,8 +943,8 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     expect(store.residents.size).toBe(0);
   });
 
-  // Part U: an extras save on a meal node kept alive by unsaved menu text
-  // skips the stale device copy when returning to that dinner.
+  // An extras save on a meal node kept by unsaved menu text skips the old
+  // device copy when returning to that dinner.
   it("does not load a stale device copy while an extras save on a kept dinner node is on its way", async () => {
     const store = createStore();
     const staleCopy = server.mealForm(1);
@@ -983,8 +982,9 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     expect(resolveDeviceRead).toBeNull();
   });
 
-  // Kills T26: teardownMealPage bumps mealDeviceReads so a pending device-copy
-  // read that rejects after leaving the meal page logs nothing and deletes nothing.
+  // teardownMealPage bumps mealDeviceReads so a pending device-copy read that
+  // rejects after leaving the meal page does nothing. Without that bump, the
+  // error path logs an error, deletes the copy, and starts a server fetch.
   it("ignores a failed read of the device copy after leaving the meal page", async () => {
     let rejectDeviceRead;
     idbKeyval.get.mockImplementationOnce(
@@ -1007,8 +1007,9 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     expect(mealFetches(1)).toBe(0);
   });
 
-  // Part AD: a close request on its way for dinner 1 must not stop dinner 2
-  // from showing its device copy when offline (closedRequestMealId === id).
+  // A close request on its way for dinner 1 must not stop dinner 2 from
+  // showing its device copy when offline. Without matching closedRequestMealId
+  // to the target meal id, any open close request skips dinner 2's copy.
   it("shows dinner 2's device copy with no network while a close request for dinner 1 is on its way", async () => {
     expectConsole("error", /^Error: no response received from server\./);
     const store = createStore();
@@ -1030,8 +1031,10 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     expect(rowOf(store, CAROL)?.amount).toBe("18.50");
   });
 
-  // Part AD: a cancel request on its way for dinner 1 must not stop dinner 2
-  // from showing its device copy when offline (cancelledRequestMealId === id).
+  // A cancel request on its way for dinner 1 must not stop dinner 2 from
+  // showing its device copy when offline. Without matching
+  // cancelledRequestMealId to the target meal id, any open cancel request
+  // skips dinner 2's copy.
   it("shows dinner 2's device copy with no network while a cancel request for dinner 1 is on its way", async () => {
     expectConsole("error", /^Error: no response received from server\./);
     const store = createStore();

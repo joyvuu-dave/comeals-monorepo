@@ -249,6 +249,109 @@ test.describe("Live update while focused in CooksBox (#341)", () => {
     await expect(menus.nth(2)).toBeFocused();
   });
 
+  test("keeps focus on the second empty row's cook menu when another person adds a cook, and saves a cook picked with the keyboard", async ({
+    page,
+    context,
+  }) => {
+    const mealData = {
+      ...mealFixture,
+      residents: [
+        ...mealFixture.residents,
+        {
+          id: 4,
+          meal_id: 42,
+          name: "D - Carol Davis",
+          short_name: "Carol Davis",
+          attending: false,
+          attending_at: null,
+          late: false,
+          vegetarian: false,
+          can_cook: true,
+          active: true,
+          attendance_version: 0,
+        },
+      ],
+      bills: [{ resident_id: 1, amount: "25.5", no_cost: false }],
+    };
+    const { mealState } = await setupMealWithPusher(page, context, {
+      mealData,
+    });
+
+    const menus = page.getByRole("combobox", { name: "Select meal cook" });
+    await expect(menus).toHaveCount(3);
+    await expect(menus.nth(0)).toHaveValue("1");
+    await expect(menus.nth(1)).toHaveValue("");
+    await expect(menus.nth(2)).toHaveValue("");
+
+    await menus.nth(2).focus();
+    await expect(menus.nth(2)).toBeFocused();
+    await page.evaluate(() => {
+      window.__focusedMenuBefore = window.document.activeElement;
+    });
+
+    // Another person adds Bob; the first empty row is removed and the focused
+    // second empty row stays as the exact same DOM node.
+    mealState.bills = [
+      { resident_id: 1, amount: "25.5", no_cost: false },
+      { resident_id: 2, amount: "15.0", no_cost: false },
+    ];
+    await sendOtherSocketUpdate(page);
+
+    await expect(menus).toHaveCount(3);
+    await expect(menus.nth(0)).toHaveValue("1");
+    await expect(menus.nth(1)).toHaveValue("2");
+    await expect(menus.nth(2)).toHaveValue("");
+    await expect(menus.nth(2)).toBeFocused();
+
+    const sameNode = await page.evaluate(
+      () => window.document.activeElement === window.__focusedMenuBefore,
+    );
+    expect(sameNode).toBe(true);
+    await expect(
+      page.getByRole("heading", { level: 2, name: /Cooks/i }),
+    ).not.toBeFocused();
+    await expect(page.getByRole("status")).toHaveText("");
+
+    // Pick Carol with the keyboard in that focused menu and verify the add save.
+    const savedEdits = [];
+    await page.route("**/api/v1/meals/42/bills", async (route) => {
+      const body = route.request().postDataJSON();
+      savedEdits.push(body.edits);
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          message: "Form submitted.",
+          bills: [
+            { resident_id: 1, amount: "25.5", no_cost: false },
+            { resident_id: 2, amount: "15.0", no_cost: false },
+            { resident_id: 4, amount: "0.0", no_cost: false },
+          ],
+        }),
+      });
+    });
+
+    await page.keyboard.type("d");
+    await expect(menus.nth(2)).toHaveValue("4");
+    const saveReq = page.waitForRequest(
+      (req) =>
+        req.method() === "PATCH" &&
+        req.url().includes("/api/v1/meals/42/bills"),
+    );
+    await page.clock.fastForward(2100);
+    await saveReq;
+
+    expect(savedEdits).toEqual([
+      [
+        {
+          op: "add",
+          resident_id: 4,
+          to: { amount: "", no_cost: false },
+        },
+      ],
+    ]);
+  });
+
   test("moves focus to the Cooks heading with a ring and announces the cook's name when another person removes the focused cook", async ({
     page,
     context,

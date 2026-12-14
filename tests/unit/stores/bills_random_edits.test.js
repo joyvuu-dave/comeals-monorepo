@@ -71,8 +71,8 @@ function mountFreshPage(real) {
   const store = createDataStore({ mealProps: { id: 1, closed: false } });
   stubAction(store, "loadMonthAsync");
 
-  // Wrap loadData to check the Part E rule on every load: a row id that
-  // existed before and after a load keeps the same cook, unless it was blank.
+  // Wrap loadData to check one rule on every load: a row id that existed
+  // before and after a load keeps the same cook, unless it was blank.
   const origLoadData = store.loadData.bind(store);
   stage(store, () => {
     store.loadData = (data, source) => {
@@ -208,21 +208,21 @@ function rowAt(store, index) {
 
 function syncTestRowOwnersOnSwap(real) {
   const rows = Array.from(real.store.bills.values());
-  for (const donor of rows) {
-    if (donor.saving) continue;
-    const donorCookId = real.rowOwner.get(donor.id) ?? null;
-    const shownCookId = donor.resident ? donor.resident.id : null;
-    if (donorCookId === null || shownCookId === donorCookId) continue;
-    const receiver = rows.find(
+  for (const rowThatLetGo of rows) {
+    if (rowThatLetGo.saving) continue;
+    const movedCookId = real.rowOwner.get(rowThatLetGo.id) ?? null;
+    const shownCookId = rowThatLetGo.resident ? rowThatLetGo.resident.id : null;
+    if (movedCookId === null || shownCookId === movedCookId) continue;
+    const rowThatShows = rows.find(
       (other) =>
-        other !== donor &&
+        other !== rowThatLetGo &&
         !other.saving &&
-        (other.resident ? other.resident.id : null) === donorCookId,
+        (other.resident ? other.resident.id : null) === movedCookId,
     );
-    if (!receiver) continue;
-    const receiverCookId = real.rowOwner.get(receiver.id) ?? null;
-    real.rowOwner.set(donor.id, receiverCookId);
-    real.rowOwner.set(receiver.id, donorCookId);
+    if (!rowThatShows) continue;
+    const otherCookId = real.rowOwner.get(rowThatShows.id) ?? null;
+    real.rowOwner.set(rowThatLetGo.id, otherCookId);
+    real.rowOwner.set(rowThatShows.id, movedCookId);
     return;
   }
 }
@@ -1636,19 +1636,26 @@ describe("random sequences of cook-row edits (#342)", () => {
             }
           },
         ),
-        // numRuns = 1802 is twice 901, the smallest count at which all five
-        // required faults (A, C, D, E, F) were caught 5 of 5 times across five
-        // seeds after closing the page in CloseWithSaveInFlightCommand. Fault E
-        // was also caught 10 of 10 times on seeds 91001..91010 at 1802.
+        // numRuns = 1802 is twice 901. At 901 runs, five faults put back into
+        // the store were each caught in 5 of 5 seeds: skipping the wait restart
+        // in dropFixedCookInTwoRows, skipping swapBasesForMovedCook, dropping a
+        // remove save, keeping only one cook in billsCookInTwoRows, and
+        // matching a server bill to a row showing another cook. Keeping only
+        // one cook in billsCookInTwoRows was also caught in 10 of 10 runs on
+        // seeds 91001 to 91010 at 1802.
         fcOptions(1802),
       );
     } finally {
       errorSpy.mockRestore();
       warnSpy.mockRestore();
     }
-    // Timeout is at least 4x the slowest measured time for this file inside
-    // `npm run test:coverage`. Quiet-Mac mean rose from 19.79s (turn 4) to
-    // 27.03s (26.56s, 27.20s, 27.34s at 1802 runs, x1.366); scaling check
-    // run 2's 61.14s by 1.366 gives 83.52s, and 4 * 83.52s = 334.08s -> 335s.
+    // Timeout is at least 4 times the slowest time measured for this file
+    // inside `npm run test:coverage`. Before raising numRuns to 1802, this
+    // file averaged 19.79s on a quiet Mac and took up to 61.14s on a busy
+    // Mac, both inside `npm run test:coverage`. At 1802 runs inside
+    // `npm run test:coverage` on a quiet Mac, three runs took 26.56s,
+    // 27.20s, and 27.34s (mean 27.03s, which is 1.366 times 19.79s).
+    // Scaling 61.14s by 1.366 gives 83.52s, and 4 * 83.52s is 334.08s,
+    // rounded up to 335s.
   }, 335_000);
 });

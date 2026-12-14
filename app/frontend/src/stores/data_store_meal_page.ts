@@ -85,6 +85,7 @@ export interface MealPageStore extends ReturnType<typeof mealPageVolatile> {
   onMealRefetchRetryTimer(mealId: number): void;
   cancelMealRetry(): void;
   loadData(data: MealForm, source: MealFormSource): void;
+  setFocusedCookRowReader(reader: (() => string | null) | null): void;
   watchMealChannel(mealId: number): void;
   clearResidents(): void;
   clearBills(): void;
@@ -153,6 +154,11 @@ export function mealPageVolatile() {
     // spoken to a screen reader. null when no message is owed.
     announceClosedForMealId: null as number | null,
     announceCancelledForMealId: null as number | null,
+    // Reader registered by CooksBox that returns the id of the cook row
+    // containing document.activeElement, or null when no cook row has focus
+    // (or no CooksBox is mounted). Used by loadData to keep a focused empty
+    // row when at least one empty row is needed (#341).
+    readFocusedCookRowId: null as (() => string | null) | null,
   };
 }
 
@@ -172,6 +178,9 @@ export function mealPageActions(self: MealPageStore) {
   }
 
   return {
+    setFocusedCookRowReader(reader: (() => string | null) | null) {
+      self.readFocusedCookRowId = reader;
+    },
     // The description save pipeline lives on the meal node (issue #35),
     // so unsaved text stays protected even after the user navigates to
     // another meal. The menu box binds these two actions to the node it
@@ -715,9 +724,12 @@ export function mealPageActions(self: MealPageStore) {
       //    blank row whose own last failed save tried to remove that cook
       //    (`failedRemoveCookId`), so a failed remove restores that cook in
       //    place with the same id and focus.
-      // 3. Keep up to `extra` unmatched existing blank rows. An unmatched
-      //    row that showed a cook is always removed, never given to a
-      //    blank row or another cook.
+      // 3. Keep up to `extra` unmatched existing empty rows. When at least one
+      //    empty row is needed (`extra >= 1`), keep the unmatched empty row
+      //    that has the focus first, then keep other unmatched empty rows in
+      //    screen order until `extra` rows are kept. An unmatched row that
+      //    showed a cook is always removed, never given to an empty row or
+      //    another cook.
       // 4. Keep all kept rows in their existing screen order so React
       //    never moves a kept row in the DOM. A cook picked in a later
       //    blank row stays in its place, so a blank row may sit before it
@@ -762,12 +774,21 @@ export function mealPageActions(self: MealPageStore) {
       }
 
       const extra = Math.max(3 - shownBills.length, 0);
+      const unmatchedBlanks = existingRows.filter(
+        (entry) => !matched.has(entry.id) && entry.currentCookId === null,
+      );
       const keptBlankIds = new Set<string>();
-      for (const entry of existingRows) {
+      const focusedRowId = self.readFocusedCookRowId?.() ?? null;
+      const focusedBlank =
+        extra > 0
+          ? unmatchedBlanks.find((entry) => entry.id === focusedRowId)
+          : undefined;
+      if (focusedBlank) {
+        keptBlankIds.add(focusedBlank.id);
+      }
+      for (const entry of unmatchedBlanks) {
         if (keptBlankIds.size >= extra) break;
-        if (!matched.has(entry.id) && entry.currentCookId === null) {
-          keptBlankIds.add(entry.id);
-        }
+        keptBlankIds.add(entry.id);
       }
 
       const keptRows: typeof existingRows = [];

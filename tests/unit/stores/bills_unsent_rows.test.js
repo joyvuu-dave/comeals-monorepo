@@ -386,8 +386,8 @@ describe("a typed cost after a cook was picked in two rows (#342)", () => {
     });
   });
 
-  // Part D, path 1: cook saved in row A, picked in row B with a new cost,
-  // row A cleared, then the tab hides or closes.
+  // Tab hide or close after moving a cook to another row: cook saved in row A,
+  // picked in row B with a new cost, row A cleared, then the tab hides or closes.
   it("sends the typed cost and keeps the cook when the original row is cleared and the tab hides", async () => {
     const server = billsServer(axios);
     server.stored[1] = { [BOB]: { amount: "25.50", no_cost: false } };
@@ -434,8 +434,9 @@ describe("a typed cost after a cook was picked in two rows (#342)", () => {
     expect(server.stored[1][BOB]).toEqual({ amount: "40.00", no_cost: false });
   });
 
-  // Part D, path 2: cook saved in row A, picked in row B with a new cost,
-  // row A cleared, then the person leaves the meal or clicks Logout / Refresh.
+  // Leaving the meal, logging out, or refreshing after moving a cook to another
+  // row: cook saved in row A, picked in row B with a new cost, row A cleared,
+  // then the person leaves the meal or clicks Logout / Refresh.
   it("never sends two saves naming the same cook when the original row is cleared and the person leaves or reloads", async () => {
     for (const leaveAction of ["leave", "reload"]) {
       const server = billsServer(axios);
@@ -496,7 +497,7 @@ describe("a typed cost after a cook was picked in two rows (#342)", () => {
     }
   });
 
-  // Kills M10: saveBillRowNow sends an unsent row even when no timer is running.
+  // saveBillRowNow sends an unsent row even when no 2-second wait is running.
   it("sends an unsent row right away on saveBillRowNow even with no running wait", () => {
     const store = createDataStore({
       mealProps: { id: 1, date: "2023-06-15", closed: false },
@@ -513,9 +514,9 @@ describe("a typed cost after a cook was picked in two rows (#342)", () => {
     ]);
   });
 
-  // Kills M11: saveBillRowNow still fires a row that has a running timer even
-  // when the row is refused (duplicate cook), so leaving the field shows the
-  // error right away instead of waiting 2 seconds.
+  // saveBillRowNow still runs a row that has a running wait even when the row
+  // is refused for a duplicate cook. Without that, leaving the field does not
+  // show the error right away and waits 2 seconds.
   it("shows the duplicate-cook message right away when saveBillRowNow runs on a waiting duplicate row", () => {
     const store = createDataStore({ mealProps: { id: 1 } });
     store.loadData(mealPayload({ id: 1 }), "server");
@@ -540,7 +541,7 @@ describe("a typed cost after a cook was picked in two rows (#342)", () => {
     ).toBe(true);
   });
 
-  // Kills M15: clearing one cook's duplicate does not reset the 2-second wait
+  // Clearing one cook's duplicate does not reset a 2-second wait that is
   // already running on another cook's row.
   it("keeps an unrelated row's running 2-second wait intact when a duplicate cook is cleared", async () => {
     const server = billsServer(axios);
@@ -579,10 +580,9 @@ describe("a typed cost after a cook was picked in two rows (#342)", () => {
     expect(server.saves[0].config.data.edits[0].resident_id).toBe(CAROL);
   });
 
-  // Part V (direct test for Reader Concern 4): leaving the dinner with one
-  // cook picked in two rows (the second in a blank row) and another cook
-  // cleared must still send the cleared cook's remove while refusing the
-  // duplicate rows.
+  // Leaving the dinner with one cook picked in two rows (the second in a blank
+  // row) and another cook cleared must still send the cleared cook's remove
+  // while refusing the duplicate rows.
   it("sends a cleared cook's remove when leaving the dinner while another cook is duplicated in a blank row", async () => {
     expectConsole("warn", /Bob is picked in two rows/);
     const server = billsServer(axios);

@@ -502,32 +502,37 @@ export function billsActions(self: BillsStore) {
     };
   }
 
-  // Move a cook's base from any row that let go of that cook to a row that
-  // currently shows that cook (#342). Swapping the two rows' bases preserves
+  // Move a cook's base from a row that let go of that cook to a row that
+  // currently shows that cook (#342). Swapping the two rows' bases keeps
   // every server bill the page saw and leaves at most one row naming each
   // cook, so no two saves ever name the same cook on any path (2-second
-  // wait, tab hide or close, leaving, or reload). Because cookTakenByAnotherRow
-  // blocks a second donor from forming before this runs on each edit, at most
-  // one swap is needed per edit.
-  function reconcileBillBases() {
+  // wait, tab hide or close, leaving, or reload). Because
+  // cookTakenByAnotherRow stops a second row from letting go of another
+  // cook before this runs on each edit, at most one swap is needed per edit.
+  function swapBasesForMovedCook() {
     const rows = Array.from(self.bills.values());
-    for (const donor of rows) {
-      if (donor.baseCookId === null || donor.resident_id === donor.baseCookId) {
+    for (const rowThatLetGo of rows) {
+      if (
+        rowThatLetGo.baseCookId === null ||
+        rowThatLetGo.resident_id === rowThatLetGo.baseCookId
+      ) {
         continue;
       }
-      const receiver = rows.find(
-        (other) => other !== donor && other.resident_id === donor.baseCookId,
+      const rowThatShows = rows.find(
+        (other) =>
+          other !== rowThatLetGo &&
+          other.resident_id === rowThatLetGo.baseCookId,
       );
-      if (!receiver) continue;
-      const donorCookId = donor.baseCookId;
-      const donorAmount = donor.baseAmount;
-      const donorNoCost = donor.baseNoCost;
-      donor.setBase(
-        receiver.baseCookId,
-        receiver.baseAmount,
-        receiver.baseNoCost,
+      if (!rowThatShows) continue;
+      const movedCookId = rowThatLetGo.baseCookId;
+      const movedAmount = rowThatLetGo.baseAmount;
+      const movedNoCost = rowThatLetGo.baseNoCost;
+      rowThatLetGo.setBase(
+        rowThatShows.baseCookId,
+        rowThatShows.baseAmount,
+        rowThatShows.baseNoCost,
       );
-      receiver.setBase(donorCookId, donorAmount, donorNoCost);
+      rowThatShows.setBase(movedCookId, movedAmount, movedNoCost);
       return;
     }
   }
@@ -630,7 +635,7 @@ export function billsActions(self: BillsStore) {
     // sends one save instead of one per keystroke.
     saveBillRowSoon(row: BillNode) {
       self.billsEdits.bump();
-      reconcileBillBases();
+      swapBasesForMovedCook();
       self.dropFixedCookInTwoRows();
       startRowWait(row);
     },

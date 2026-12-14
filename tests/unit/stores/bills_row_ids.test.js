@@ -64,8 +64,8 @@ function patchesSent() {
     .map(([cfg]) => ({ url: cfg.url, data: cfg.data }));
 }
 
-// ADR 0009 contract: keeping row ids across reloads must send the exact
-// same bills save bodies as before for the same edit sequences.
+// ADR 0009: keeping row ids across reloads must send the exact same bills
+// save bodies as before for the same edit sequences.
 describe("bills save bodies for a fixed list of edit sequences", () => {
   it("sends the exact expected edit bodies across reloads and row changes", async () => {
     const store = createStore();
@@ -541,8 +541,9 @@ describe("cook row ids across meal loads (#341)", () => {
     expect(rowOf(store, BOB).amount).toBe("50.00");
   });
 
-  // Kills M2: Pass 1 prefers the row whose baseCookId matches when an earlier
-  // row in the list also shows that cook.
+  // When two rows show the same cook, loadData matches the server bill to
+  // the row whose baseCookId matches. Without that check, an earlier row in
+  // the list takes the id instead of the original saved row.
   it("keeps the base row's id when a duplicate row for the same cook sits earlier in the list", () => {
     server.stored[1] = {};
     const store = createStore();
@@ -569,8 +570,9 @@ describe("cook row ids across meal loads (#341)", () => {
     expect(store.bills.has(blank0Id)).toBe(false);
   });
 
-  // Kills M16: syncFromLoad clears clearedByBlank on a kept blank row so a
-  // pre-reload cost does not come back when that cook is picked again later.
+  // syncFromLoad clears clearedByBlank on a kept blank row. Without that
+  // reset, a cost typed before the reload returns when the same cook is
+  // picked again later.
   it("clears remembered blank-row costs across a meal reload", () => {
     server.stored[1] = {};
     const store = createStore();
@@ -593,8 +595,8 @@ describe("cook row ids across meal loads (#341)", () => {
     expect(keptBlank.no_cost).toBe(false);
   });
 
-  // Kills M18: syncFromLoad updates baseNoCost on a kept row when a reload
-  // flips no_cost so the row is not left marked unsent.
+  // syncFromLoad updates baseNoCost on a kept row when a reload changes
+  // no_cost. Without that update, the row stays marked unsent.
   it("updates baseNoCost when a reload flips No cost on a kept row", () => {
     server.stored[1] = { [BOB]: { amount: "0.0", no_cost: false } };
     const store = createStore();
@@ -634,9 +636,10 @@ describe("cook row ids across meal loads (#341)", () => {
     expect(rowOf(store, BOB).amount).toBe("10.00");
   });
 
-  // Kills T1: after a failed remove, if another person also removed that cook
-  // so the reload keeps the row blank, failedRemoveCookId must be cleared so
-  // a later add of that cook gets a new row id instead of claiming the blank.
+  // After a failed remove, another person may also have removed that cook so
+  // the reload keeps the row blank. syncFromLoad must clear failedRemoveCookId
+  // then; without clearing it, a later load that adds that cook back puts the
+  // cook in this blank row instead of giving it a new row id.
   it("clears the failed-remove mark when a reload keeps the row blank because another person removed that cook", async () => {
     server.stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
     const store = createStore();
@@ -664,9 +667,9 @@ describe("cook row ids across meal loads (#341)", () => {
     expect(store.bills.get(clearedRowId).resident).toBeNull();
   });
 
-  // Part S sequence for T4: if the remove fails and the reload after it also
-  // fails, mealLoading stays true so picking another cook in that row is
-  // refused by Bill#setResident until a retry load succeeds.
+  // If a remove fails and the reload after it also fails, mealLoading stays
+  // true. Bill#setResident refuses picking another cook in that row until a
+  // retry load succeeds and restores the cook in place.
   it("keeps the cleared row locked after a failed remove and failed reload until a retry load restores the cook", async () => {
     expectConsole("error", /^Error: no response received from server\./);
     server.stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
@@ -693,5 +696,101 @@ describe("cook row ids across meal loads (#341)", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(store.mealLoading).toBe(false);
     expect(rowOf(store, BOB).id).toBe(rowId);
+  });
+
+  // When a load has to remove an empty row and at least one empty row is
+  // still needed, keep the empty row that has the focus first.
+  it("keeps the focused second empty row when another person adds a cook", () => {
+    const JANE = 10;
+    server.residents.unshift([JANE, "Jane"]);
+    server.stored[1] = { [JANE]: { amount: "25.5", no_cost: false } };
+    const store = createStore();
+
+    const janeId = rowOf(store, JANE).id;
+    const [firstBlankId, secondBlankId] = blankRows(store).map((b) => b.id);
+    store.setFocusedCookRowReader(() => secondBlankId);
+
+    // Another person adds Bob; one empty row must go, so the first empty row
+    // is removed and the focused second empty row stays.
+    server.stored[1][BOB] = { amount: "15.0", no_cost: false };
+    store.loadData(server.mealForm(1), "server");
+
+    const rowsAfter = Array.from(store.bills.values());
+    expect(rowsAfter.map((r) => r.resident_id)).toEqual([JANE, BOB, ""]);
+    expect(store.bills.has(firstBlankId)).toBe(false);
+    expect(rowsAfter[0].id).toBe(janeId);
+    expect(rowsAfter[2].id).toBe(secondBlankId);
+  });
+
+  it("keeps the focused middle empty row when three empty rows exist and a load adds two cooks", () => {
+    const JANE = 10;
+    server.residents.unshift([JANE, "Jane"]);
+    server.stored[1] = {};
+    const store = createStore();
+
+    const [firstBlankId, middleBlankId, lastBlankId] = blankRows(store).map(
+      (b) => b.id,
+    );
+    store.setFocusedCookRowReader(() => middleBlankId);
+
+    server.stored[1][JANE] = { amount: "25.5", no_cost: false };
+    server.stored[1][BOB] = { amount: "15.0", no_cost: false };
+    store.loadData(server.mealForm(1), "server");
+
+    const rowsAfter = Array.from(store.bills.values());
+    expect(rowsAfter.map((r) => r.resident_id)).toEqual([JANE, BOB, ""]);
+    expect(store.bills.has(firstBlankId)).toBe(false);
+    expect(store.bills.has(lastBlankId)).toBe(false);
+    expect(rowsAfter[2].id).toBe(middleBlankId);
+  });
+
+  it("removes the focused empty row when a load leaves three cooks and needs no empty row", () => {
+    const JANE = 10;
+    server.residents.unshift([JANE, "Jane"]);
+    server.stored[1] = {
+      [JANE]: { amount: "25.5", no_cost: false },
+      [BOB]: { amount: "15.0", no_cost: false },
+    };
+    const store = createStore();
+
+    const [onlyBlankId] = blankRows(store).map((b) => b.id);
+    store.setFocusedCookRowReader(() => onlyBlankId);
+
+    server.stored[1][CAROL] = { amount: "10.0", no_cost: false };
+    store.loadData(server.mealForm(1), "server");
+
+    const rowsAfter = Array.from(store.bills.values());
+    expect(rowsAfter.map((r) => r.resident_id)).toEqual([JANE, BOB, CAROL]);
+    expect(store.bills.has(onlyBlankId)).toBe(false);
+  });
+
+  // A row restored through failedRemoveCookId had currentCookId null before
+  // the load. When keeping empty rows, loadData must skip rows already
+  // matched to a bill; without that check, the restored row is counted as an
+  // empty row and takes the place of a real empty row.
+  it("does not count a row restored by a failed remove as an empty row when keeping empty rows", async () => {
+    const JANE = 10;
+    server.residents.unshift([JANE, "Jane"]);
+    server.stored[1] = { [JANE]: { amount: "25.5", no_cost: false } };
+    const store = createStore();
+
+    const janeRow = rowOf(store, JANE);
+    const janeRowId = janeRow.id;
+    const [firstBlankId, secondBlankId] = blankRows(store).map((b) => b.id);
+
+    // Clear Jane in row 0 and let its remove save fail stale while the server
+    // holds both Jane and Bob. No row has the focus.
+    janeRow.setResident("");
+    await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+    server.stored[1][JANE] = { amount: "30.0", no_cost: false };
+    server.stored[1][BOB] = { amount: "15.0", no_cost: false };
+    await server.answerSave();
+
+    const rowsAfter = Array.from(store.bills.values());
+    expect(rowsAfter.map((r) => r.resident_id)).toEqual([JANE, BOB, ""]);
+    expect(rowsAfter[0].id).toBe(janeRowId);
+    expect(rowsAfter[0].amount).toBe("30.00");
+    expect(rowsAfter[2].id).toBe(firstBlankId);
+    expect(store.bills.has(secondBlankId)).toBe(false);
   });
 });
