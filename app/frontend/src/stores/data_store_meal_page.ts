@@ -3,6 +3,7 @@
 // description plumbing, open/close, and the page teardown. One of the
 // DataStore's subsystem files — see data_store.js, which composes them.
 import {
+  detach,
   isAlive,
   IMSTArray,
   IMSTMap,
@@ -61,6 +62,7 @@ export interface MealPageStore extends ReturnType<typeof mealPageVolatile> {
   dropFixedCookInTwoRows(): void;
   billsSaveActiveFor(mealId: number): boolean;
   billsPendingFor(mealId: number): boolean;
+  signupRequestWaiting(mealId: number): boolean;
   ensureResidentsChannel(): void;
   settleClosed(mealId: number, succeeded?: boolean): void;
   settleCancelled(mealId: number, succeeded?: boolean): void;
@@ -82,7 +84,6 @@ export interface MealPageStore extends ReturnType<typeof mealPageVolatile> {
   onMealRetryTimer(mealId: number): void;
   onMealRefetchRetryTimer(mealId: number): void;
   cancelMealRetry(): void;
-  preLoadData(): void;
   loadData(data: MealForm, source: MealFormSource): void;
   watchMealChannel(mealId: number): void;
   clearResidents(): void;
@@ -130,34 +131,37 @@ export function mealPageVolatile() {
     // reconnect refetch), and the responses can land in either order;
     // only the newest fetch's response may reach the screen.
     mealFetches: createVersionGuard(),
+    // Version guard for device-copy reads started by switchMeals.
+    // Bumped in three places:
+    // - switchMeals: a new visit started, so a read from an earlier visit is ignored.
+    // - loadData when source is "server": the server's answer loaded, so an older read is ignored.
+    // - teardownMealPage: the person left the meal page, so a late read or error does nothing.
+    mealDeviceReads: createVersionGuard(),
     // The id of the meal on screen when it was to be fetched while a
     // bills edit for it was pending, or null. The fetch was put off, and
     // afterBillsIdle makes it once nothing is pending for the meal
     // (#136). Any fetch of the meal clears it.
     mealReloadWanted: null as number | null,
-    // True while the PATCH for open/close or cancel/restore has no answer
-    // yet. An unrelated refetch (such as a live update) must not clear
-    // closedPending or cancelledPending before that PATCH is answered.
-    closedRequestInFlight: false,
-    cancelledRequestInFlight: false,
+    // The meal id whose PATCH for open/close or cancel/restore has no answer
+    // yet, or null. An unrelated refetch (such as a live update) must not
+    // clear closedPending or cancelledPending before that PATCH is answered,
+    // and switchMeals skips the device copy while that meal waits.
+    closedRequestMealId: null as number | null,
+    cancelledRequestMealId: null as number | null,
     // The meal id whose open/close or cancel/restore PATCH succeeded and
     // is waiting for its follow-up load to finish so the new state can be
     // spoken to a screen reader. null when no message is owed.
     announceClosedForMealId: null as number | null,
     announceCancelledForMealId: null as number | null,
-    // Counts reloads started by loadMealAgain() after a failed bills save
-    // so CooksBox restores focus after those reloads and not after
-    // unrelated live updates.
-    mealReloadCount: 0,
   };
 }
 
 export function mealPageActions(self: MealPageStore) {
   function clearSettledPending() {
-    if (!self.closedRequestInFlight) {
+    if (self.closedRequestMealId === null) {
       self.closedPending = false;
     }
-    if (!self.cancelledRequestInFlight) {
+    if (self.cancelledRequestMealId === null) {
       self.cancelledPending = false;
     }
   }
@@ -205,7 +209,7 @@ export function mealPageActions(self: MealPageStore) {
     // a second press while the page still reloads. The copy of the meal
     // on the device goes, as after a Cancel (settleCancelled).
     settleClosed(mealId: number, succeeded = false) {
-      self.closedRequestInFlight = false;
+      self.closedRequestMealId = null;
       evictMealCache(mealId);
       if (!self.meal) {
         self.closedPending = false;
@@ -232,7 +236,7 @@ export function mealPageActions(self: MealPageStore) {
       const val = !meal.closed;
       meal.closed = val;
       self.closedPending = true;
-      self.closedRequestInFlight = true;
+      self.closedRequestMealId = mealId;
       self.announceClosedForMealId = null;
 
       api.meals
@@ -260,7 +264,7 @@ export function mealPageActions(self: MealPageStore) {
     // the change skips this screen, and the next visit to the meal must
     // not show it as it was before (#174).
     settleCancelled(mealId: number, succeeded = false) {
-      self.cancelledRequestInFlight = false;
+      self.cancelledRequestMealId = null;
       evictMealCache(mealId);
       if (!self.meal) {
         self.cancelledPending = false;
@@ -284,7 +288,7 @@ export function mealPageActions(self: MealPageStore) {
       const meal = self.meal;
       if (!meal || meal.id !== mealId) return;
       self.cancelledPending = true;
-      self.cancelledRequestInFlight = true;
+      self.cancelledRequestMealId = mealId;
       self.announceCancelledForMealId = null;
       // Read now: by the time the answer comes, the person may be on
       // another meal, and then a refusal names this one (#174).
@@ -321,7 +325,7 @@ export function mealPageActions(self: MealPageStore) {
       if (!self.meal) return;
       const mealIdAtFetch = self.meal.id;
       // A bills edit for this meal may not be on the server yet. The
-      // answer would build the rows again without it, and the edit
+      // answer would overwrite the cook rows without it, and the edit
       // would never be sent (#136). So the fetch waits until nothing is
       // pending for the meal (afterBillsIdle).
       if (self.billsPendingFor(mealIdAtFetch)) {
@@ -398,20 +402,19 @@ export function mealPageActions(self: MealPageStore) {
     // A bills save for the meal on screen failed, or its answer did not
     // hold what it sent (data_store_bills.ts). The rows may show what
     // the server does not have, and their bases say it does, so the meal
-    // loads again the way it loads the first time: mealLoading freezes
-    // the page until it arrives, and a fetch that fails is retried
-    // (handleMealLoadError, LoadStatus). The fetch waits until nothing
-    // is pending for the meal (loadDataAsync).
+    // loads again the way it loads the first time: mealLoading locks the
+    // cook rows and disables the other controls until it arrives, and a
+    // fetch that fails is retried (handleMealLoadError, LoadStatus). The
+    // fetch waits until nothing is pending for the meal (loadDataAsync).
     loadMealAgain() {
       self.mealLoading = true;
-      self.mealReloadCount += 1;
       self.loadDataAsync();
     },
-    // An answer to a fetch of this meal arrived. It must not build the
-    // rows again if a bill was edited after the fetch was sent, or if a
+    // An answer to a fetch of this meal arrived. It must not overwrite the
+    // cook rows if a bill was edited after the fetch was sent, or if a
     // bills edit for the meal is pending: the server may have read the
-    // meal before it stored that edit, and new rows would show the old
-    // cost (#136). The same goes for a request from the sign-up list
+    // meal before it stored that edit, and the reloaded rows would show
+    // the old cost (#136). The same goes for a request from the sign-up list
     // answered after the fetch was sent: new rows would not show that
     // sign-up or guest, and the push for it skips this screen
     // (data_store_signup_requests.ts). Then this returns true. The answer
@@ -555,15 +558,28 @@ export function mealPageActions(self: MealPageStore) {
       self.mealLoadNotFound = false;
       self.mealLoadBroken = false;
     },
-    preLoadData() {
-      self.clearBills();
+    loadData(data: MealForm, source: MealFormSource) {
+      const meal = self.meal;
+      if (!meal) {
+        self.clearBills();
+        self.clearResidents();
+        self.clearGuests();
+        return;
+      }
+
+      // Snapshot existing bill rows for this meal before clearing
+      // self.residents, while resident references still resolve (#341).
+      // switchMeals and teardownMealPage clear self.bills on every meal
+      // change, so any rows already here belong to this meal.
+      const existingRows = Array.from(self.bills.values()).map((row) => ({
+        row,
+        id: row.id,
+        currentCookId: row.resident_id === "" ? null : row.resident_id,
+        baseCookId: row.baseCookId,
+        failedRemoveCookId: row.failedRemoveCookId,
+      }));
       self.clearResidents();
       self.clearGuests();
-    },
-    loadData(data: MealForm, source: MealFormSource) {
-      self.preLoadData();
-      const meal = self.meal;
-      if (!meal) return;
 
       // The meal's day in the community, "YYYY-MM-DD".
       meal.date = toCommunityDayjs(data.date).format("YYYY-MM-DD");
@@ -688,23 +704,115 @@ export function mealPageActions(self: MealPageStore) {
       // string edits. Never reformat money through a float — a rounded
       // display value must not exist at all, so it can never reach the
       // ledger. Three rows are always shown, so blanks fill the rest.
-      // (types.identifier requires string ids.)
-      const bills: SnapshotIn<typeof Bill>[] = shownBills.map((bill) => ({
-        id: String(newId()),
-        resident: bill.resident_id,
-        amount: toDisplayAmountString(bill.amount),
-        no_cost: bill.no_cost,
-      }));
-      const extra = Math.max(3 - bills.length, 0);
-      for (let i = 0; i < extra; i += 1) {
-        bills.push({ id: String(newId()) });
+      //
+      // On a reload of the same meal, each kept row keeps its id so React
+      // keeps the row, its focus and any open question (#341):
+      // 1. Match each server bill to an unmatched existing row that shows
+      //    that cook (preferring the row whose base cook matches if two
+      //    rows show the same cook). A row that shows a cook never takes
+      //    another cook's bill.
+      // 2. Match any remaining server bill only to an unmatched existing
+      //    blank row whose own last failed save tried to remove that cook
+      //    (`failedRemoveCookId`), so a failed remove restores that cook in
+      //    place with the same id and focus.
+      // 3. Keep up to `extra` unmatched existing blank rows. An unmatched
+      //    row that showed a cook is always removed, never given to a
+      //    blank row or another cook.
+      // 4. Keep all kept rows in their existing screen order so React
+      //    never moves a kept row in the DOM. A cook picked in a later
+      //    blank row stays in its place, so a blank row may sit before it
+      //    until the next visit. Insert new cooks right before the first
+      //    kept blank row (or at the end if none) and append new blank
+      //    rows at the end.
+      const matched = new Map<string, MealForm["bills"][number]>();
+      const unmatchedBills: MealForm["bills"][number][] = [];
+      for (const bill of shownBills) {
+        const match =
+          existingRows.find(
+            (entry) =>
+              !matched.has(entry.id) &&
+              entry.currentCookId === bill.resident_id &&
+              entry.baseCookId === bill.resident_id,
+          ) ??
+          existingRows.find(
+            (entry) =>
+              !matched.has(entry.id) &&
+              entry.currentCookId === bill.resident_id,
+          );
+        if (match) {
+          matched.set(match.id, bill);
+        } else {
+          unmatchedBills.push(bill);
+        }
       }
-      bills.forEach((bill) => {
-        const row = self.bills.put(bill);
-        row.rememberLoadedCook();
-        // The server has what the row loaded with.
-        row.setBaseToShown();
-      });
+
+      const newBills: MealForm["bills"][number][] = [];
+      for (const bill of unmatchedBills) {
+        const match = existingRows.find(
+          (entry) =>
+            !matched.has(entry.id) &&
+            entry.currentCookId === null &&
+            entry.failedRemoveCookId === bill.resident_id,
+        );
+        if (match) {
+          matched.set(match.id, bill);
+        } else {
+          newBills.push(bill);
+        }
+      }
+
+      const extra = Math.max(3 - shownBills.length, 0);
+      const keptBlankIds = new Set<string>();
+      for (const entry of existingRows) {
+        if (keptBlankIds.size >= extra) break;
+        if (!matched.has(entry.id) && entry.currentCookId === null) {
+          keptBlankIds.add(entry.id);
+        }
+      }
+
+      const keptRows: typeof existingRows = [];
+      for (const entry of existingRows) {
+        const bill = matched.get(entry.id);
+        if (bill) {
+          entry.row.syncFromLoad(
+            self.residents.get(String(bill.resident_id))!,
+            toDisplayAmountString(bill.amount),
+            bill.no_cost,
+          );
+          keptRows.push(entry);
+        } else if (keptBlankIds.has(entry.id)) {
+          entry.row.syncFromLoad(null, "", false);
+          keptRows.push(entry);
+        } else {
+          self.bills.delete(entry.id);
+        }
+      }
+
+      if (newBills.length > 0) {
+        const firstBlankIndex = keptRows.findIndex((entry) =>
+          keptBlankIds.has(entry.id),
+        );
+        const rowsAfterNewCooks =
+          firstBlankIndex === -1 ? [] : keptRows.slice(firstBlankIndex);
+        rowsAfterNewCooks.forEach((entry) => detach(entry.row));
+        for (const bill of newBills) {
+          const row = self.bills.put({ id: String(newId()) });
+          row.syncFromLoad(
+            self.residents.get(String(bill.resident_id))!,
+            toDisplayAmountString(bill.amount),
+            bill.no_cost,
+          );
+        }
+        rowsAfterNewCooks.forEach((entry) => self.bills.put(entry.row));
+      }
+
+      const newBlanks = extra - keptBlankIds.size;
+      for (let i = 0; i < newBlanks; i += 1) {
+        const row = self.bills.put({ id: String(newId()) });
+        row.syncFromLoad(null, "", false);
+      }
+
+      self.dropFixedCookInTwoRows();
 
       // Change loading state. A landed load also ends any retry state:
       // the failure is over and the backoff starts fresh next time.
@@ -716,6 +824,7 @@ export function mealPageActions(self: MealPageStore) {
       // older than what the server has. Also end any wait from a settled
       // open/close or cancel/restore save and announce its new state.
       if (source === "server") {
+        self.mealDeviceReads.bump();
         self.mealLoadedFromServer(meal.id);
         const announceClosed = self.announceClosedForMealId === meal.id;
         const announceCancelled = self.announceCancelledForMealId === meal.id;
@@ -770,8 +879,8 @@ export function mealPageActions(self: MealPageStore) {
     clearResidents() {
       self.residents.clear();
     },
-    // The rows go with the meal on screen, or are built again. A message
-    // that a cook is picked in two of them is about rows that are gone
+    // The rows leave with the meal on screen. A message that a cook is
+    // picked in two of them is about rows that are gone
     // (data_store_bills.ts, #137).
     clearBills() {
       self.bills.clear();
@@ -835,25 +944,44 @@ export function mealPageActions(self: MealPageStore) {
       clearSettledPending();
       clearPendingAnnouncements();
 
-      // A bills save for this meal from an earlier visit has no answer
-      // yet. Rows built now, from the server or from the copy on the
-      // device, would not have that save's costs or cooks. Their bases
-      // would be older than the server's bills, so the next save from
-      // them would be refused as stale, and a cost typed there would be
-      // lost (#135, #136). So neither is read now: loadDataAsync marks
-      // the meal to be fetched once its saves are answered, and until
-      // then the page shows it loading.
-      if (self.billsPendingFor(id)) {
+      const deviceReadToken = self.mealDeviceReads.bump();
+
+      // Skip the copy on the device when this meal waits for an answer or
+      // needs a server load:
+      // - a bills save for this meal is on its way (#135, #136),
+      // - a sign-up or guest request is on its way or needs a server load,
+      // - an open/close or cancel/restore save for this meal is on its way,
+      // - an Extras save is on its way on a meal node kept alive by unsaved
+      //   menu text.
+      // Leaving a meal without unsaved menu text drops its node, so coming
+      // back makes a new node with extrasPending false and does not skip the
+      // copy for an Extras save (#358).
+      // Fetch from the server instead, keeping the page loading until the
+      // server answers (or showing the retry banner if offline).
+      if (
+        self.billsPendingFor(id) ||
+        self.signupRequestWaiting(id) ||
+        self.closedRequestMealId === id ||
+        self.cancelledRequestMealId === id ||
+        self.meal!.extrasPending
+      ) {
         self.loadDataAsync();
         return;
       }
 
       // A read that does not answer in time counts as no copy
-      // (readDeviceCopy, #132).
+      // (readDeviceCopy, #132). mealDeviceReads ignores any copy from an
+      // earlier visit, after leaving the meal page, or after a server load.
+      // An answer for another meal does not block this meal's offline copy.
+      // Three open cases are not stopped here: an Extras save whose meal node
+      // was dropped (#358); clicks on the Close button or Extras boxes while
+      // mealLoading is true (#359); and a menu save or retry that finishes
+      // during the read and clears descriptionDirty (#360).
       readDeviceCopy<MealForm>(id.toString())
         .then(function (value) {
-          // Skip if user already navigated to a different meal
-          if (!self.meal || self.meal.id !== id) return;
+          // Skip a copy from an earlier visit, after leaving the meal, or
+          // after this visit already loaded the server's answer.
+          if (!self.mealDeviceReads.isCurrent(deviceReadToken)) return;
 
           // idb-keyval resolves undefined for a missing key (localforage
           // used to resolve null).
@@ -865,6 +993,7 @@ export function mealPageActions(self: MealPageStore) {
           }
         })
         .catch(function (error: unknown) {
+          if (!self.mealDeviceReads.isCurrent(deviceReadToken)) return;
           console.error(
             "Failed to load cached meal data, fetching from server:",
             error,
@@ -912,6 +1041,7 @@ export function mealPageActions(self: MealPageStore) {
 
       // No meal page, no retry: the timer must not fire on the
       // calendar.
+      self.mealDeviceReads.bump();
       self.cancelMealRetry();
       clearSettledPending();
       clearPendingAnnouncements();

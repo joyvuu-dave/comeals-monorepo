@@ -14,6 +14,7 @@ import { autorun } from "mobx";
 import toastStore from "../../../app/frontend/src/stores/toast_store";
 import { createDataStore, stubAction } from "../helpers/create_data_store.js";
 import { BOB, CAROL, billsServer, editsSent } from "../helpers/bills_server.js";
+import { BILL_ROW_SAVE_WAIT_MS } from "../../../app/frontend/src/stores/data_store_bills";
 import { setPageSetting } from "../helpers/page_settings_for_tests.js";
 import { expectConsole } from "../helpers/console_output.js";
 
@@ -962,5 +963,39 @@ describe("a save answered with the third-cook warning", () => {
     ]);
     expect(rowOf(store, BOB).saving).toBe(false);
     expect(idbKeyval.del).toHaveBeenCalledWith("1");
+  });
+});
+
+describe("while the meal reloads after a failed save", () => {
+  it("ignores restartBillRowWait and saveBillRowNow while still letting a running wait fire on time", async () => {
+    server.stored[1] = {
+      [BOB]: { amount: "10.0", no_cost: false },
+      [CAROL]: { amount: "20.0", no_cost: false },
+    };
+    const store = createStore();
+    server.stored[1][BOB] = { amount: "15.0", no_cost: false };
+
+    rowOf(store, BOB).setAmount("5");
+    await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+    const carolRow = rowOf(store, CAROL);
+    carolRow.setAmount("7");
+    await server.answerSave(); // Bob fails stale -> mealLoading = true while Carol waits
+
+    expect(store.mealLoading).toBe(true);
+    const timerBefore = store.billsSaveTimers[carolRow.id];
+    const savesBefore = server.saves.length;
+
+    store.restartBillRowWait(carolRow);
+    expect(store.billsSaveTimers[carolRow.id]).toBe(timerBefore);
+
+    store.saveBillRowNow(carolRow);
+    expect(server.saves.length).toBe(savesBefore);
+
+    // Carol's already-running 2-second wait still fires and sends on time.
+    await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+    expect(server.saves.length).toBe(savesBefore + 1);
+    await server.answerSave();
+    expect(server.stored[1][CAROL].amount).toBe("7");
+    expect(store.mealLoading).toBe(false);
   });
 });

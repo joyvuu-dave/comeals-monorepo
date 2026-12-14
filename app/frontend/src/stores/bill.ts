@@ -13,6 +13,7 @@ import {
 // of it a bill depends on, and nothing more.
 interface BillRoot {
   meal: { closed: boolean; frozen: boolean } | null;
+  mealLoading: boolean;
   saveBillRowSoon(row: { id: string }): void;
   billsRowSaving(rowId: string): boolean;
   billsRowSlowToSave(rowId: string): boolean;
@@ -32,16 +33,16 @@ const Bill = types
     amount: types.optional(types.string, ""),
     no_cost: types.optional(types.boolean, false),
   })
-  // Volatile on purpose: per-session page state, not data. loadData
-  // clears and makes every bill node again, which sets these again.
+  // Volatile on purpose: per-session page state, not data. syncFromLoad
+  // resets these on every meal load, whether the row is new or kept.
   .volatile(() => ({
     // The cook this row had when the meal was loaded, or null for a
     // blank row. The row's cook menu keeps offering this cook even after
     // someone picks another name in the row (unless another row picked
     // them), so a wrong pick can be undone for a cook no other row
     // offers: one who was retired after cooking (#91). The menu asks
-    // before that pick (cooks_box.jsx). loadData sets it on every row it
-    // makes, and the next load makes new rows.
+    // before that pick (cooks_box.jsx). syncFromLoad sets it on every
+    // meal load.
     loadedCookId: null as number | null,
     // The row's base: what the server has for this row's cook, as far
     // as this page knows. loadData sets it to the values the row loaded
@@ -53,6 +54,11 @@ const Bill = types
     baseCookId: null as number | null,
     baseAmount: "",
     baseNoCost: false,
+    // The cook this row's own last save tried to remove, set only when that
+    // remove save fails so the reload can restore that cook into this blank
+    // row with the same id and focus (#341). Never used for a row that shows
+    // a cook. Reset on every load.
+    failedRemoveCookId: null as number | null,
     // The cost and No cost switch the blank cleared, by the cook the row
     // showed then. The next time that cook is picked in this row, while
     // the row shows no cost of its own, they come back. A cook no other
@@ -90,8 +96,8 @@ const Bill = types
       return isValidAmountString(self.amount);
     },
     // The row differs from its base: another cook, another amount, or
-    // another no_cost. While a row is unsent, the page does not build the
-    // rows again from the server, because that would drop the edit
+    // another no_cost. While a row is unsent, the page does not overwrite
+    // the rows from the server, because that would drop the edit
     // (#136). A row with no cook now and none at its base is never
     // unsent: a save sends only rows with a cook, so a number typed there
     // is never sent.
@@ -122,18 +128,43 @@ const Bill = types
     },
   }))
   .actions((self) => ({
-    // loadData calls this once on each row it makes.
-    rememberLoadedCook() {
-      self.loadedCookId = self.resident_id === "" ? null : self.resident_id;
-    },
-    // Make what the row shows its base. loadData calls this on each row
-    // it makes (the server has those values), and building a bills save
-    // calls it on every row (the server will have them once that save
-    // is stored).
+    // Make what the row shows its base. syncFromLoad calls this on each
+    // row (the server has those values), and building a bills save calls
+    // it on the saved row (the server will have them once that save is
+    // stored).
     setBaseToShown() {
       self.baseCookId = self.resident_id === "" ? null : self.resident_id;
       self.baseAmount = self.amount;
       self.baseNoCost = self.no_cost;
+    },
+    // Set this row's base directly. Used when one row lets go of a cook
+    // that another row already shows, so the row still showing that cook
+    // takes the bill the page saw as its base (#342).
+    setBase(cookId: number | null, amount: string, noCost: boolean) {
+      self.baseCookId = cookId;
+      self.baseAmount = amount;
+      self.baseNoCost = noCost;
+    },
+    setFailedRemoveCookId(cookId: number) {
+      self.failedRemoveCookId = cookId;
+    },
+    // Update this row from a meal load while keeping its id so React keeps
+    // the row and its focus (#341). Resets per-load volatile state the same
+    // way a newly created row does.
+    syncFromLoad(
+      resident: Instance<typeof Resident> | null,
+      amount: string,
+      noCost: boolean,
+    ) {
+      self.resident = resident;
+      self.amount = amount;
+      self.no_cost = noCost;
+      self.clearedByBlank = {};
+      self.failedRemoveCookId = null;
+      self.loadedCookId = resident ? resident.id : null;
+      self.baseCookId = self.loadedCookId;
+      self.baseAmount = amount;
+      self.baseNoCost = noCost;
     },
     // Every edit of a row is refused while the row's save is on its way.
     //
@@ -150,7 +181,7 @@ const Bill = types
     // do not offer that cook, so this is for a menu drawn before the
     // other row changed.
     setResident(val: ResidentChoice) {
-      if (self.saving) return self.resident;
+      if (self.saving || self.root.mealLoading) return self.resident;
       if (val === "") {
         if (self.resident !== null) {
           self.clearedByBlank = {
@@ -187,7 +218,7 @@ const Bill = types
     // A keystroke that breaks the whole-cents grammar does not land: the
     // amount keeps its previous value and nothing is saved.
     setAmount(val: string) {
-      if (self.saving || !isValidAmountString(val)) {
+      if (self.saving || self.root.mealLoading || !isValidAmountString(val)) {
         return self.amount;
       }
       self.amount = val;
@@ -200,14 +231,15 @@ const Bill = types
     // Pad the display when the user leaves the field: "1" shows as
     // "1.00", and a typed zero shows as blank (zero means "not filled
     // in yet"). The number does not change, so the row is no more unsent
-    // than it was, and nothing needs to be saved.
+    // than it was, and nothing needs to be saved. Safe while the row
+    // saves or the meal loads for the same reason.
     normalizeAmountDisplay() {
       if (isValidAmountString(self.amount)) {
         self.amount = toDisplayAmountString(self.amount);
       }
     },
     toggleNoCost() {
-      if (self.saving) return self.no_cost;
+      if (self.saving || self.root.mealLoading) return self.no_cost;
       const val = !self.no_cost;
       self.no_cost = val;
       if (val) {

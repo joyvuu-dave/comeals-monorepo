@@ -4,8 +4,9 @@
 // once, for every page: a save for a meal the person left can still be
 // on its way while the calendar shows.
 //
-// - visibilitychange to hidden, and pagehide: each cook row that waits
-//   to save is sent at once (sendBillsBeforeHidden). On a phone,
+// - visibilitychange to hidden, and pagehide: each cook row that holds an
+//   unsent edit this device can send is sent at once
+//   (sendBillsBeforeHidden). On a phone,
 //   visibilitychange to hidden is the last event a page can count on:
 //   the browser may close a page in the background with no other event.
 //   pagehide covers a desktop browser closing the tab, and a reload.

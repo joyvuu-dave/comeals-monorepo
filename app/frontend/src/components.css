@@ -1245,21 +1245,37 @@ table.table-striped tr:nth-child(odd) td {
   pointer-events: none;
 }
 /* Keep the full 5px focus ring (3px outline + 2px offset) on screen
-   when moving focus to the meal status heading scrolls it into view. */
-[data-meal-status] {
+   when moving focus to the meal status heading or Cooks heading scrolls
+   it into view. */
+[data-meal-status],
+[data-cooks-heading] {
   scroll-margin-block: 8px;
 }
 /* An element with tabindex="-1" is not a Tab stop. Script puts the
    focus there (react-modal on the dialog box when it opens, so Escape
    works), and a ring around a whole dialog would show nothing useful.
-   The meal status heading (data-meal-status) is the one exception: when
-   a meal button turns disabled or is removed while focused, focus moves
-   to the status heading and keyboard users see the focus ring there,
-   while mouse users see no outline
-   (docs/challenges/0032-everyone-can-use-it.md, History, 2026-12-11). */
-[tabindex="-1"]:not([data-meal-status]):focus-visible,
+   Two headings are exceptions: the meal status heading (data-meal-status)
+   when a meal button turns disabled or is removed while focused
+   (2026-12-11), and the Cooks heading (data-cooks-heading) when a cook
+   row is removed while focused (2026-12-13). Keyboard users see the
+   focus ring there, while mouse users see no outline. */
+[tabindex="-1"]:not([data-meal-status]):not([data-cooks-heading]):focus-visible,
 [data-meal-status]:focus:not(:focus-visible),
+[data-cooks-heading]:focus:not(:focus-visible),
 .ReactModal__Content[data-keyboard-focus] [tabindex="-1"]:focus,
 .ReactModal__Content[data-keyboard-focus][tabindex="-1"]:focus {
   outline: none !important;
+}
+/* While the meal loads again after a failed bills save (mealLoading), cook
+   row controls stay read-only and aria-disabled instead of disabled so focus
+   stays on the control with its focus ring. Match the disabled look of main
+   (not-allowed cursor and dimmed No cost switch) without changing rows that
+   are locked only because their own save is on its way. */
+[data-meal-loading="true"] select[aria-disabled="true"],
+[data-meal-loading="true"] input[type="text"][readonly] {
+  cursor: not-allowed;
+}
+[data-meal-loading="true"] .switch input[aria-disabled="true"] + label {
+  cursor: not-allowed;
+  opacity: 0.5;
 }

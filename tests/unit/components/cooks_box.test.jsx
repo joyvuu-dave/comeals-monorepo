@@ -12,9 +12,17 @@ vi.mock("idb-keyval", () => import("../mocks/idb_keyval.js"));
 import axios from "axios";
 import { StoreContext } from "../../../app/frontend/src/helpers/store_context.jsx";
 import CooksBox from "../../../app/frontend/src/components/meal/cooks_box.jsx";
-import { createDataStore } from "../helpers/create_data_store.js";
+import toastStore from "../../../app/frontend/src/stores/toast_store";
+import { createDataStore, stubAction } from "../helpers/create_data_store.js";
+import {
+  BOB,
+  CAROL,
+  billsServer,
+  residentRow,
+} from "../helpers/bills_server.js";
 import { BILL_ROW_SAVE_WAIT_MS } from "../../../app/frontend/src/stores/data_store_bills";
 import { expectConsole } from "../helpers/console_output.js";
+import { setPageSetting } from "../helpers/page_settings_for_tests.js";
 
 // A stub of the one bill shape CooksBox reads. The real Bill is a
 // mobx-state-tree node; the component only touches these fields. The
@@ -217,16 +225,32 @@ describe("CooksBox", () => {
 
   // After a bills save for the meal failed, the meal loads again, and
   // until it arrives the rows may show what the server does not have.
-  // Nothing may be typed on top of that (decision 7 of #135).
-  it("freezes every control while the meal loads again", () => {
-    renderBox(makeEditStore([makeBill()], { mealLoading: true }));
-    expect(
-      screen.getByRole("combobox", { name: "Select meal cook" }),
-    ).toBeDisabled();
-    expect(
-      screen.getByRole("textbox", { name: "Set meal cost for Alice" }),
-    ).toBeDisabled();
-    expect(screen.getByRole("checkbox")).toBeDisabled();
+  // Nothing may be typed on top of that (decision 7 of #135), while
+  // controls stay focusable (read-only / aria-disabled) so focus stays
+  // on the row's control across the reload (#341).
+  it("locks every control while the meal loads again without dropping focus", () => {
+    const bill = makeBill({ amount: "12.00" });
+    renderBox(makeEditStore([bill], { mealLoading: true }));
+    const menu = screen.getByRole("combobox", { name: "Select meal cook" });
+    const cost = screen.getByRole("textbox", {
+      name: "Set meal cost for Alice",
+    });
+    const noCost = screen.getByRole("checkbox");
+
+    expect(menu).toHaveAttribute("aria-disabled", "true");
+    expect(menu).toBeEnabled();
+    expect(cost).toHaveAttribute("readonly");
+    expect(cost).toBeEnabled();
+    expect(noCost).toHaveAttribute("aria-disabled", "true");
+    expect(noCost).toBeEnabled();
+
+    fireEvent.change(menu, { target: { value: "46" } });
+    fireEvent.change(cost, { target: { value: "99" } });
+    fireEvent.click(noCost);
+    expect(bill.setResident).not.toHaveBeenCalled();
+    expect(bill.setAmount).not.toHaveBeenCalled();
+    expect(bill.toggleNoCost).not.toHaveBeenCalled();
+    expect(cost).toHaveValue("12.00");
   });
 
   // Logout, Refresh and the error page's Refresh wait for the bills
@@ -532,7 +556,7 @@ describe("CooksBox", () => {
   });
 
   // The meal starts to load again (a bills save for it failed) while the
-  // question is open. The switch is frozen until the meal arrives, so
+  // question is open. The switch is locked until the meal arrives, so
   // the question goes away: a Yes would change a row that may show what
   // the server does not have.
   it("the no-cost question goes away while the meal loads again", () => {
@@ -1579,7 +1603,7 @@ describe("CooksBox", () => {
     expect(offered(secondRow)).toEqual(["¯\\_(ツ)_/¯", "Eve S."]);
   });
 
-  describe("restoring focus after a failed bills save reloads the meal", () => {
+  describe("keeping focus across reloads and handling removed rows and open questions (#341)", () => {
     const mealJson = (overrides = {}) => ({
       id: 1,
       date: "2026-01-15",
@@ -1616,6 +1640,18 @@ describe("CooksBox", () => {
           can_cook: false,
           active: false,
         },
+        {
+          id: 13,
+          meal_id: 1,
+          name: "Dan R.",
+          short_name: "Dan",
+          attending: true,
+          attending_at: null,
+          late: false,
+          vegetarian: false,
+          can_cook: true,
+          active: true,
+        },
       ],
       guests: [],
       bills: [
@@ -1629,6 +1665,7 @@ describe("CooksBox", () => {
       vi.clearAllMocks();
       axios.mockReset();
       axios.get.mockReset();
+      toastStore.clearAll();
       vi.useFakeTimers();
     });
 
@@ -1648,7 +1685,7 @@ describe("CooksBox", () => {
       return store;
     }
 
-    it("restores focus to the No cost switch after a 422 save reloads the meal", async () => {
+    it("keeps focus on the same No cost switch element after a 422 save reloads the meal", async () => {
       mountReal();
       let resolveReload;
       axios.mockRejectedValueOnce({
@@ -1670,8 +1707,8 @@ describe("CooksBox", () => {
 
       await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
       expect(resolveReload).toBeDefined();
-      // Simulate the browser blurring the now-disabled control while loading.
-      fireEvent.blur(noCost, { relatedTarget: null });
+      expect(noCost).toHaveAttribute("aria-disabled", "true");
+      expect(noCost).toHaveFocus();
 
       await act(async () => {
         resolveReload({ status: 200, data: mealJson() });
@@ -1680,11 +1717,12 @@ describe("CooksBox", () => {
       const reloadedNoCost = screen.getByRole("checkbox", {
         name: "No cost for Bob",
       });
-      expect(reloadedNoCost).not.toBe(noCost);
+      expect(reloadedNoCost).toBe(noCost);
+      expect(reloadedNoCost).not.toHaveAttribute("aria-disabled");
       expect(reloadedNoCost).toHaveFocus();
     });
 
-    it("restores focus to the retired cook menu after a 500 save reloads the meal", async () => {
+    it("keeps focus on the same retired cook menu element after a 500 save reloads the meal", async () => {
       mountReal();
       let resolveReload;
       axios
@@ -1709,7 +1747,7 @@ describe("CooksBox", () => {
       expectConsole("error", /^Bad response from server/);
       expectConsole("error", /^Bad response from server/);
       await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
-      carolMenu.blur();
+      expect(carolMenu).toHaveFocus();
 
       await act(async () => {
         resolveReload({ status: 200, data: mealJson() });
@@ -1718,19 +1756,14 @@ describe("CooksBox", () => {
       const reloadedCarolMenu = screen.getAllByRole("combobox", {
         name: "Select meal cook",
       })[1];
-      expect(reloadedCarolMenu).not.toBe(carolMenu);
+      expect(reloadedCarolMenu).toBe(carolMenu);
+      expect(reloadedCarolMenu).toHaveValue("12");
       expect(reloadedCarolMenu).toHaveFocus();
     });
 
-    it("restores focus to a cost input, uses the row's position for a blank row, and leaves focus alone when moved away or frozen", async () => {
+    it("keeps focus on a cost input and blank row across reload, and leaves focus alone when moved away or frozen", async () => {
       const store = mountReal();
 
-      // Cost input on Bob's row. For a row that was blank at load time
-      // (loadedCookId === null), rowIndex is used.
-      const blankMenu = screen.getAllByRole("combobox", {
-        name: "Select meal cook",
-      })[2];
-      blankMenu.focus();
       const bobCost = screen.getByRole("textbox", {
         name: "Set meal cost for Bob",
       });
@@ -1747,7 +1780,6 @@ describe("CooksBox", () => {
       act(() => {
         store.loadMealAgain();
       });
-      bobCost.blur();
       await act(async () => {
         resolveReload({ status: 200, data: mealJson() });
       });
@@ -1755,11 +1787,10 @@ describe("CooksBox", () => {
         screen.getByRole("textbox", { name: "Set meal cost for Bob" }),
       ).toHaveFocus();
 
-      // Blank row (loadedCookId === null) uses rowIndex.
-      const reloadedBlankMenu = screen.getAllByRole("combobox", {
+      const blankMenu = screen.getAllByRole("combobox", {
         name: "Select meal cook",
       })[2];
-      reloadedBlankMenu.focus();
+      blankMenu.focus();
       let resolveBlankReload;
       axios.get.mockImplementationOnce(
         () =>
@@ -1770,7 +1801,6 @@ describe("CooksBox", () => {
       act(() => {
         store.loadMealAgain();
       });
-      reloadedBlankMenu.blur();
       await act(async () => {
         resolveBlankReload({ status: 200, data: mealJson() });
       });
@@ -1796,7 +1826,10 @@ describe("CooksBox", () => {
       });
       expect(outsideBtn).toHaveFocus();
 
-      // Reconciled meal disables controls: reload throws nothing and leaves focus on body.
+      // Reconciled meal disables controls: reload throws nothing and nothing
+      // else steals focus or announces a removal (jsdom leaves activeElement
+      // on a newly disabled element rather than moving it to body as real
+      // browsers do).
       const bobNoCost = screen.getByRole("checkbox", {
         name: "No cost for Bob",
       });
@@ -1811,17 +1844,19 @@ describe("CooksBox", () => {
       act(() => {
         store.loadMealAgain();
       });
-      bobNoCost.blur();
       await act(async () => {
         resolveFrozenReload({
           status: 200,
           data: mealJson({ reconciled: true }),
         });
       });
-      expect(document.activeElement).toBe(document.body);
+      expect(bobNoCost).toBeDisabled();
+      expect(document.activeElement).toBe(bobNoCost);
+      expect(screen.getByRole("heading", { name: "Cooks" })).not.toHaveFocus();
+      expect(toastStore.politeAnnouncement).toBeNull();
     });
 
-    it("follows the same cook when the rows come back in another order, and leaves focus on body when that cook is gone", async () => {
+    it("keeps focus on the same cook when the server sends rows in another order, and moves focus to Cooks heading with announcement when that cook is gone", async () => {
       mountReal();
       let resolveReload;
       axios.mockRejectedValueOnce({
@@ -1834,7 +1869,7 @@ describe("CooksBox", () => {
           }),
       );
 
-      // Focus Bob at row 0, then reload with Carol at row 0 and Bob at row 1.
+      // Focus Bob at row 0, then reload with Carol first and Bob second.
       const bobNoCost = screen.getByRole("checkbox", {
         name: "No cost for Bob",
       });
@@ -1843,7 +1878,6 @@ describe("CooksBox", () => {
       await act(() => vi.advanceTimersByTimeAsync(450));
       fireEvent.click(screen.getByRole("button", { name: "Yes" }));
       await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
-      fireEvent.blur(bobNoCost, { relatedTarget: null });
 
       await act(async () => {
         resolveReload({
@@ -1860,9 +1894,8 @@ describe("CooksBox", () => {
         screen.getByRole("checkbox", { name: "No cost for Bob" }),
       ).toHaveFocus();
 
-      // Now reload without Carol while Carol is at row 0 and Bob is at row 1:
-      // Bob shifts into row 0, and focus must stay on body instead of moving
-      // to Bob's No cost switch.
+      // Now reload without Carol while Carol's No cost switch is focused:
+      // focus moves to the Cooks heading and announces Carol's removal.
       let resolveRemovedReload;
       axios.mockRejectedValueOnce({
         response: { status: 422, data: { message: "Save refused." } },
@@ -1881,7 +1914,6 @@ describe("CooksBox", () => {
       await act(() => vi.advanceTimersByTimeAsync(450));
       fireEvent.click(screen.getByRole("button", { name: "Yes" }));
       await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
-      fireEvent.blur(carolNoCost, { relatedTarget: null });
 
       await act(async () => {
         resolveRemovedReload({
@@ -1894,22 +1926,20 @@ describe("CooksBox", () => {
       expect(
         screen.getByRole("checkbox", { name: "No cost for Bob" }),
       ).not.toHaveFocus();
-      expect(document.activeElement).toBe(document.body);
+      expect(screen.getByRole("heading", { name: "Cooks" })).toHaveFocus();
+      expect(toastStore.politeAnnouncement?.message).toBe(
+        "Carol is no longer a cook for this meal.",
+      );
     });
 
-    it("restores focus to a blank cook row only if that row is still blank after reload, and leaves focus on body when another cook fills it", async () => {
-      const store = mountReal();
-      act(() => {
-        store.loadData(
-          mealJson({
-            bills: [{ resident_id: 11, amount: "25.50", no_cost: false }],
-          }),
-          "server",
-        );
+    it("keeps focus on a blank row's cook menu when another cook is added, and moves focus to Cooks heading without announcing when the last blank row is removed", async () => {
+      const store = mountReal({
+        bills: [{ resident_id: 11, amount: "25.50", no_cost: false }],
       });
 
       // 1. Focus blank row 1's cook menu while Bob's save fails and reloads
-      //    with Carol added at row 1 -> focus must NOT move to Carol's menu.
+      //    with Carol added -> Carol gets row 1 (not focused) and the blank
+      //    row keeps its id and focus at row 2.
       let resolveFilledReload;
       axios.mockRejectedValueOnce({
         response: { status: 422, data: { message: "Save refused." } },
@@ -1931,8 +1961,6 @@ describe("CooksBox", () => {
       blankMenu1.focus();
       fireEvent.blur(bobCost, { relatedTarget: blankMenu1 });
       await act(() => vi.advanceTimersByTimeAsync(0));
-      fireEvent.blur(blankMenu1, { relatedTarget: null });
-      blankMenu1.blur();
 
       await act(async () => {
         resolveFilledReload({
@@ -1951,54 +1979,31 @@ describe("CooksBox", () => {
       });
       expect(menusAfterFill[1]).toHaveValue("12");
       expect(menusAfterFill[1]).not.toHaveFocus();
-      expect(document.activeElement).toBe(document.body);
+      expect(menusAfterFill[2]).toBe(blankMenu1);
+      expect(menusAfterFill[2]).toHaveValue("");
+      expect(menusAfterFill[2]).toHaveFocus();
 
-      // 2. Focus blank row 2's cook menu while Bob's save fails and reloads
-      //    with row 2 still blank -> focus returns to blank row 2's menu.
-      let resolveBlankReload;
-      axios.mockRejectedValueOnce({
-        response: { status: 422, data: { message: "Save refused." } },
-      });
-      axios.get.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveBlankReload = resolve;
-          }),
-      );
-
-      const bobCost2 = screen.getByRole("textbox", {
-        name: "Set meal cost for Bob",
-      });
-      fireEvent.change(bobCost2, { target: { value: "41" } });
-      const blankMenu2 = screen.getAllByRole("combobox", {
-        name: "Select meal cook",
-      })[2];
-      blankMenu2.focus();
-      fireEvent.blur(bobCost2, { relatedTarget: blankMenu2 });
-      await act(() => vi.advanceTimersByTimeAsync(0));
-      fireEvent.blur(blankMenu2, { relatedTarget: null });
-      blankMenu2.blur();
-
-      await act(async () => {
-        resolveBlankReload({
-          status: 200,
-          data: mealJson({
+      // 2. Focus that last blank row when a third cook (Dan) is added so 0
+      //    blank rows remain -> focus moves to the Cooks heading and announces
+      //    nothing because no cook was removed.
+      toastStore.clearAll();
+      act(() => {
+        store.loadData(
+          mealJson({
             bills: [
               { resident_id: 11, amount: "25.50", no_cost: false },
               { resident_id: 12, amount: "10.00", no_cost: false },
+              { resident_id: 13, amount: "5.00", no_cost: false },
             ],
           }),
-        });
+          "server",
+        );
       });
-
-      const menusAfterBlank = screen.getAllByRole("combobox", {
-        name: "Select meal cook",
-      });
-      expect(menusAfterBlank[2]).toHaveValue("");
-      expect(menusAfterBlank[2]).toHaveFocus();
+      expect(screen.getByRole("heading", { name: "Cooks" })).toHaveFocus();
+      expect(toastStore.politeAnnouncement).toBeNull();
     });
 
-    it("does not throw when the meal becomes null after a failed-save reload finishes", () => {
+    it("does not throw or move focus to Cooks heading when leaving the meal after a reload", () => {
       const store = mountReal();
       const bobNoCost = screen.getByRole("checkbox", {
         name: "No cost for Bob",
@@ -2009,7 +2014,6 @@ describe("CooksBox", () => {
       act(() => {
         store.loadMealAgain();
       });
-      bobNoCost.blur();
 
       expect(() => {
         act(() => {
@@ -2017,22 +2021,21 @@ describe("CooksBox", () => {
           store.teardownMealPage();
         });
       }).not.toThrow();
+      expect(toastStore.politeAnnouncement).toBeNull();
     });
 
-    it("forgets the remembered cook control when focus moves to another control during reload and then blurs to body", async () => {
+    it("leaves focus where the person moved it during reload", async () => {
       mountReal();
       const outsideBtn = screen.getByRole("button", { name: "Outside" });
 
-      // Case 1: focus moves directly from the cook control to Outside while
-      // mealLoading is true, then blurs to body.
-      let resolveFirstReload;
+      let resolveReload;
       axios.mockRejectedValueOnce({
         response: { status: 422, data: { message: "Save refused." } },
       });
       axios.get.mockImplementationOnce(
         () =>
           new Promise((resolve) => {
-            resolveFirstReload = resolve;
+            resolveReload = resolve;
           }),
       );
 
@@ -2050,42 +2053,169 @@ describe("CooksBox", () => {
       expect(document.activeElement).toBe(document.body);
 
       await act(async () => {
-        resolveFirstReload({ status: 200, data: mealJson() });
+        resolveReload({ status: 200, data: mealJson() });
       });
       expect(document.activeElement).toBe(document.body);
+    });
 
-      // Case 2: real-browser order — disabling blurs the cook control to body
-      // first, then the person moves focus to Outside and blurs to body.
-      let resolveSecondReload;
-      axios.mockRejectedValueOnce({
-        response: { status: 422, data: { message: "Save refused." } },
+    it("keeps a half-typed amount across a reload that pads it to two decimals", () => {
+      const store = mountReal({
+        bills: [{ resident_id: 11, amount: "0.0", no_cost: false }],
       });
-      axios.get.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveSecondReload = resolve;
+      const bobCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+      fireEvent.change(bobCost, { target: { value: "30" } });
+      expect(bobCost).toHaveValue("30");
+
+      act(() => {
+        store.loadData(
+          mealJson({
+            bills: [{ resident_id: 11, amount: "30.0", no_cost: false }],
           }),
-      );
-
-      const bobNoCostAgain = screen.getByRole("checkbox", {
-        name: "No cost for Bob",
+          "server",
+        );
       });
-      bobNoCostAgain.focus();
-      fireEvent.click(bobNoCostAgain);
-      await act(() => vi.advanceTimersByTimeAsync(450));
-      fireEvent.click(screen.getByRole("button", { name: "Yes" }));
-      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      expect(bobCost).toHaveValue("30");
+    });
 
-      fireEvent.blur(bobNoCostAgain, { relatedTarget: null });
-      bobNoCostAgain.blur();
-      outsideBtn.focus();
-      outsideBtn.blur();
-      expect(document.activeElement).toBe(document.body);
+    it("closes open questions when their row changes, returns focus with a 400 ms guard, and leaves focus alone when focus is outside the bar or the meal froze", () => {
+      let now = 10_000;
+      const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+      try {
+        const store = mountReal();
 
-      await act(async () => {
-        resolveSecondReload({ status: 200, data: mealJson() });
-      });
-      expect(document.activeElement).toBe(document.body);
+        // 1. No cost question stays open across an unrelated reload, then closes
+        //    when Bob's cost changes, moving focus to Bob's switch with a 400 ms guard.
+        const bobNoCost = screen.getByRole("checkbox", {
+          name: "No cost for Bob",
+        });
+        fireEvent.click(bobNoCost);
+        expect(
+          screen.getByRole("alertdialog", { name: "Erase Bob's $25.50?" }),
+        ).toBeInTheDocument();
+
+        act(() => {
+          store.loadData(
+            mealJson({
+              bills: [
+                { resident_id: 11, amount: "25.50", no_cost: false },
+                { resident_id: 12, amount: "15.00", no_cost: false },
+              ],
+            }),
+            "server",
+          );
+        });
+        expect(
+          screen.getByRole("alertdialog", { name: "Erase Bob's $25.50?" }),
+        ).toBeInTheDocument();
+
+        act(() => {
+          store.loadData(
+            mealJson({
+              bills: [
+                { resident_id: 11, amount: "30.00", no_cost: false },
+                { resident_id: 12, amount: "15.00", no_cost: false },
+              ],
+            }),
+            "server",
+          );
+        });
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+        expect(bobNoCost).toHaveFocus();
+
+        // Within 400 ms, pressing the switch is ignored.
+        now += 399;
+        fireEvent.click(bobNoCost);
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+        // At 400 ms, pressing opens the new question.
+        now += 1;
+        fireEvent.click(bobNoCost);
+        expect(
+          screen.getByRole("alertdialog", { name: "Erase Bob's $30.00?" }),
+        ).toBeInTheDocument();
+
+        // Moving focus outside the bar before Bob's row changes closes the bar
+        // without stealing focus back to the switch.
+        const outsideBtn = screen.getByRole("button", { name: "Outside" });
+        outsideBtn.focus();
+        act(() => {
+          store.loadData(
+            mealJson({
+              bills: [
+                { resident_id: 11, amount: "0.0", no_cost: true },
+                { resident_id: 12, amount: "15.00", no_cost: false },
+              ],
+            }),
+            "server",
+          );
+        });
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+        expect(outsideBtn).toHaveFocus();
+
+        // 2. Retired cook question: closes when Carol's cost changes, returns
+        //    focus to Carol's menu, and guards mousedown, keydown and change for 400 ms.
+        const carolMenu = screen.getAllByRole("combobox", {
+          name: "Select meal cook",
+        })[1];
+        fireEvent.change(carolMenu, { target: { value: "" } });
+        expect(
+          screen.getByRole("alertdialog", { name: "Remove Carol as a cook?" }),
+        ).toBeInTheDocument();
+
+        act(() => {
+          store.loadData(
+            mealJson({
+              bills: [
+                { resident_id: 11, amount: "0.0", no_cost: true },
+                { resident_id: 12, amount: "20.00", no_cost: false },
+              ],
+            }),
+            "server",
+          );
+        });
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+        expect(carolMenu).toHaveFocus();
+
+        now += 100;
+        const mousedownNotBlocked = fireEvent.mouseDown(carolMenu);
+        expect(mousedownNotBlocked).toBe(false);
+        for (const key of [" ", "Enter", "ArrowDown", "ArrowUp"]) {
+          expect(fireEvent.keyDown(carolMenu, { key })).toBe(false);
+        }
+        // Tab is never blocked by the press guard.
+        expect(fireEvent.keyDown(carolMenu, { key: "Tab" })).toBe(true);
+        fireEvent.change(carolMenu, { target: { value: "" } });
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+        // After 400 ms, mousedown, keydown and change work again.
+        now += 300;
+        expect(fireEvent.mouseDown(carolMenu)).toBe(true);
+        expect(fireEvent.keyDown(carolMenu, { key: " " })).toBe(true);
+        fireEvent.change(carolMenu, { target: { value: "" } });
+        expect(
+          screen.getByRole("alertdialog", { name: "Remove Carol as a cook?" }),
+        ).toBeInTheDocument();
+
+        // Freezing the meal closes the bar without trying to focus the disabled menu.
+        act(() => {
+          store.loadData(
+            mealJson({
+              reconciled: true,
+              bills: [
+                { resident_id: 11, amount: "0.0", no_cost: true },
+                { resident_id: 12, amount: "20.00", no_cost: false },
+              ],
+            }),
+            "server",
+          );
+        });
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+        expect(carolMenu).toBeDisabled();
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
   });
 
@@ -2179,6 +2309,720 @@ describe("CooksBox", () => {
         expect(bobNoCost).not.toBeChecked();
       } finally {
         nowSpy.mockRestore();
+      }
+    });
+  });
+
+  describe("wrong-cook protection, lock guards, announcements, and confirm bars", () => {
+    const DAN = 13;
+    let server;
+
+    beforeEach(() => {
+      setPageSetting("comeals-pusher-key", "k");
+      vi.useFakeTimers();
+      vi.clearAllMocks();
+      toastStore.clearAll();
+      server = billsServer(axios);
+      server.residents.push([DAN, "Dan"]);
+      server.install();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      axios.mockReset();
+      axios.get.mockReset();
+      vi.restoreAllMocks();
+    });
+
+    function mountWithServer() {
+      const store = createDataStore({ mealProps: { id: 1, closed: false } });
+      stubAction(store, "loadMonthAsync");
+      store.loadData(server.mealForm(1), "server");
+      render(
+        <StoreContext.Provider value={store}>
+          <CooksBox />
+          <button type="button">Outside</button>
+        </StoreContext.Provider>,
+      );
+      toastStore.clearAll();
+      axios.mockClear();
+      axios.get.mockClear();
+      return store;
+    }
+
+    it("moves focus to Cooks heading and does not overwrite Bob's cost when a saved Bob-to-Carol row fails stale after Carol is replaced by Bob", async () => {
+      server.stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
+      mountWithServer();
+
+      const menu0 = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[0];
+      fireEvent.change(menu0, { target: { value: String(CAROL) } });
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      await act(() => server.answerSave());
+
+      const carolCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Carol",
+      });
+      carolCost.focus();
+      expect(carolCost).toHaveFocus();
+
+      // Another person removes Carol and adds Bob at $50.00.
+      delete server.stored[1][CAROL];
+      server.stored[1][BOB] = { amount: "50.0", no_cost: false };
+
+      fireEvent.change(carolCost, { target: { value: "20" } });
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      await act(() => server.answerSave());
+
+      // Typing next must not reach Bob's cost box or overwrite Bob on the server.
+      if (document.activeElement instanceof HTMLInputElement) {
+        fireEvent.change(document.activeElement, { target: { value: "33" } });
+      }
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      while (server.saves.length > 0) {
+        await act(() => server.answerSave());
+      }
+
+      expect(server.stored[1][BOB].amount).toBe("50.0");
+      expect(screen.getByRole("heading", { name: "Cooks" })).toHaveFocus();
+      expect(toastStore.politeAnnouncement?.message).toBe(
+        "Carol is no longer a cook for this meal.",
+      );
+    });
+
+    it("moves focus to Cooks heading and does not overwrite Bob's cost when an unsaved Bob-to-Carol change fails stale", async () => {
+      server.stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
+      mountWithServer();
+
+      // Another person updates Bob to $15.00.
+      server.stored[1][BOB] = { amount: "15.0", no_cost: false };
+
+      const menu0 = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[0];
+      fireEvent.change(menu0, { target: { value: String(CAROL) } });
+      const carolCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Carol",
+      });
+      carolCost.focus();
+      fireEvent.change(carolCost, { target: { value: "20" } });
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      await act(() => server.answerSave());
+
+      if (document.activeElement instanceof HTMLInputElement) {
+        fireEvent.change(document.activeElement, { target: { value: "33" } });
+      }
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      while (server.saves.length > 0) {
+        await act(() => server.answerSave());
+      }
+
+      expect(server.stored[1][BOB].amount).toBe("15.0");
+      expect(screen.getByRole("heading", { name: "Cooks" })).toHaveFocus();
+      expect(toastStore.politeAnnouncement?.message).toBe(
+        "Carol is no longer a cook for this meal.",
+      );
+      expect(
+        screen.getByRole("textbox", { name: "Set meal cost for Bob" }),
+      ).not.toHaveFocus();
+    });
+
+    async function enterMealLoadingWithCarolWaiting() {
+      server.stored[1] = {
+        [BOB]: { amount: "10.0", no_cost: false },
+        [CAROL]: { amount: "20.0", no_cost: false },
+      };
+      const store = mountWithServer();
+      server.stored[1][BOB] = { amount: "15.0", no_cost: false };
+
+      const bobCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+      const carolCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Carol",
+      });
+
+      fireEvent.change(bobCost, { target: { value: "5" } });
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      fireEvent.change(carolCost, { target: { value: "7" } });
+      // Bob fails stale -> mealLoading becomes true while Carol waits.
+      await act(() => server.answerSave());
+
+      expect(store.mealLoading).toBe(true);
+      return {
+        store,
+        bobCost,
+        carolCost,
+        bobRow: Array.from(store.bills.values()).find(
+          (b) => b.resident_id === BOB,
+        ),
+        carolRow: Array.from(store.bills.values()).find(
+          (b) => b.resident_id === CAROL,
+        ),
+      };
+    }
+
+    it("does not send a save when blurring a cost box while locked, and still formats the displayed cost", async () => {
+      const { bobCost, bobRow, carolCost } =
+        await enterMealLoadingWithCarolWaiting();
+      const patchesBefore = axios.mock.calls.length;
+      expect(bobRow.amount).toBe("5");
+
+      fireEvent.blur(bobCost);
+      fireEvent.blur(carolCost);
+
+      expect(bobRow.amount).toBe("5.00");
+      expect(axios.mock.calls.length).toBe(patchesBefore);
+    });
+
+    it("does not restart a waiting row's 2-second timer when focusing its cost box while locked", async () => {
+      const { store, carolCost, carolRow } =
+        await enterMealLoadingWithCarolWaiting();
+      const timerBefore = store.billsSaveTimers[carolRow.id];
+      expect(timerBefore).toBeDefined();
+
+      fireEvent.focus(carolCost);
+
+      expect(store.billsSaveTimers[carolRow.id]).toBe(timerBefore);
+    });
+
+    it("does not send a save when pressing Enter in a cost box while locked", async () => {
+      const { carolCost } = await enterMealLoadingWithCarolWaiting();
+      const patchesBefore = axios.mock.calls.length;
+
+      fireEvent.keyDown(carolCost, { key: "Enter" });
+
+      expect(axios.mock.calls.length).toBe(patchesBefore);
+    });
+
+    it("blocks opening or changing a locked cook menu with mouse or keys while still allowing Tab, Escape, and modifier shortcuts", async () => {
+      await enterMealLoadingWithCarolWaiting();
+      const bobMenu = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[0];
+      expect(bobMenu).toHaveAttribute("aria-disabled", "true");
+
+      const mouseEvent = new MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+      });
+      bobMenu.dispatchEvent(mouseEvent);
+      expect(mouseEvent.defaultPrevented).toBe(true);
+
+      for (const key of [
+        " ",
+        "Enter",
+        "ArrowDown",
+        "ArrowUp",
+        "ArrowLeft",
+        "ArrowRight",
+        "Home",
+        "End",
+        "PageUp",
+        "PageDown",
+        "b",
+      ]) {
+        const keyEvent = new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+        });
+        bobMenu.dispatchEvent(keyEvent);
+        expect(keyEvent.defaultPrevented, `key ${key} should be blocked`).toBe(
+          true,
+        );
+      }
+
+      for (const init of [
+        { key: "Tab" },
+        { key: "Tab", shiftKey: true },
+        { key: "Escape" },
+        { key: "r", metaKey: true },
+        { key: "r", ctrlKey: true },
+        { key: "Tab", altKey: true },
+        { key: "F4", altKey: true },
+        { key: "ArrowLeft", altKey: true },
+        { key: "ArrowRight", altKey: true },
+        { key: "F4", shiftKey: true },
+      ]) {
+        const keyEvent = new KeyboardEvent("keydown", {
+          ...init,
+          bubbles: true,
+          cancelable: true,
+        });
+        bobMenu.dispatchEvent(keyEvent);
+        expect(
+          keyEvent.defaultPrevented,
+          `key ${JSON.stringify(init)} should be allowed`,
+        ).toBe(false);
+      }
+    });
+
+    it("moves focus to Cooks heading and says nothing when a removed focused row held a cook still shown in another row", async () => {
+      server.stored[1] = {
+        [BOB]: { amount: "10.0", no_cost: false },
+        [CAROL]: { amount: "20.0", no_cost: false },
+      };
+      const store = mountWithServer();
+
+      // Put Bob in row 2 (duplicate) and focus row 2's cost box.
+      const dupRow = Array.from(store.bills.values())[2];
+      act(() => {
+        dupRow.setResident(BOB);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      const bobInputs = screen.getAllByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+      expect(bobInputs).toHaveLength(2);
+      bobInputs[1].focus();
+      expect(bobInputs[1]).toHaveFocus();
+
+      // Carol's save fails -> loadMealAgain removes the duplicate Bob row while
+      // Bob stays in row 0.
+      server.stored[1][CAROL] = { amount: "30.0", no_cost: false };
+      const carolCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Carol",
+      });
+      fireEvent.change(carolCost, { target: { value: "25" } });
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      await act(() => server.answerSave());
+
+      expect(
+        screen.getByRole("textbox", { name: "Set meal cost for Bob" }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Cooks" })).toHaveFocus();
+      expect(toastStore.politeAnnouncement).toBeNull();
+    });
+
+    it("closes a retired-cook question and guards the menu when a reload puts the picked cook in another row", () => {
+      const baseMealForm = server.mealForm;
+      server.mealForm = (mealId) => {
+        const form = baseMealForm(mealId);
+        form.residents = server.residents.map(([id, name]) =>
+          residentRow(id, name, mealId, { active: id !== CAROL }),
+        );
+        return form;
+      };
+      server.stored[1] = { [CAROL]: { amount: "40.0", no_cost: false } };
+      const store = mountWithServer();
+
+      // User picks Bob in retired Carol's menu -> confirm bar opens and takes focus.
+      const carolMenu = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[0];
+      fireEvent.change(carolMenu, { target: { value: String(BOB) } });
+      const bar = screen.getByRole("alertdialog", {
+        name: "Remove Carol as a cook?",
+      });
+      within(bar).getByRole("button", { name: "No" }).focus();
+
+      // Another person adds Bob on the server and a live update arrives.
+      server.stored[1][BOB] = { amount: "15.0", no_cost: false };
+      act(() => {
+        store.loadData(server.mealForm(1), "server");
+      });
+
+      // The confirm bar closed by itself, focus returned to Carol's menu, the
+      // 400 ms press guard blocks an immediate pick, and Bob is only in one row.
+      expect(
+        screen.queryByRole("alertdialog", { name: "Remove Carol as a cook?" }),
+      ).toBeNull();
+      expect(carolMenu).toHaveFocus();
+      fireEvent.change(carolMenu, { target: { value: "" } });
+      expect(carolMenu).toHaveValue(String(CAROL));
+      const bobCount = Array.from(store.bills.values()).filter(
+        (b) => b.resident_id === BOB,
+      ).length;
+      expect(bobCount).toBe(1);
+    });
+
+    it("clears half-typed zero text when a reload turns No cost on for that row", () => {
+      server.stored[1] = { [BOB]: { amount: "0.0", no_cost: false } };
+      const store = mountWithServer();
+      const bobCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+
+      fireEvent.change(bobCost, { target: { value: "0" } });
+      expect(bobCost).toHaveValue("0");
+
+      // Another person turns No cost on.
+      server.stored[1][BOB] = { amount: "0.0", no_cost: true };
+      act(() => {
+        store.loadData(server.mealForm(1), "server");
+      });
+
+      expect(
+        screen.getByRole("checkbox", { name: "No cost for Bob" }),
+      ).toBeChecked();
+      expect(bobCost).toHaveValue("");
+
+      // Turning No cost back off must not bring the stale "0" back.
+      server.stored[1][BOB] = { amount: "0.0", no_cost: false };
+      act(() => {
+        store.loadData(server.mealForm(1), "server");
+      });
+      expect(bobCost).toHaveValue("");
+    });
+
+    it("keeps a typed decimal point on a No cost row so a person can type a cost under one dollar", () => {
+      server.stored[1] = { [BOB]: { amount: "0.0", no_cost: true } };
+      mountWithServer();
+      const bobCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+
+      fireEvent.change(bobCost, { target: { value: "0." } });
+      expect(bobCost).toHaveValue("0.");
+
+      fireEvent.change(bobCost, { target: { value: "0.50" } });
+      expect(bobCost).toHaveValue("0.50");
+      expect(
+        screen.getByRole("checkbox", { name: "No cost for Bob" }),
+      ).not.toBeChecked();
+    });
+
+    // Kills U8: useLayoutEffect checks `if (bill.no_cost)` so turning No cost
+    // off by typing ".5" keeps ".5" instead of replacing it with "0.5".
+    it("keeps leading-dot text like .5 when typing turns No cost off on a No cost row", () => {
+      server.stored[1] = { [BOB]: { amount: "0.0", no_cost: true } };
+      mountWithServer();
+      const bobCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+
+      fireEvent.change(bobCost, { target: { value: "." } });
+      expect(bobCost).toHaveValue(".");
+
+      fireEvent.change(bobCost, { target: { value: ".5" } });
+      expect(bobCost).toHaveValue(".5");
+      expect(
+        screen.getByRole("checkbox", { name: "No cost for Bob" }),
+      ).not.toBeChecked();
+    });
+
+    // Kills M19: rowChangedSince checks cookId too, closing an open Erase
+    // question if the row's cook changes.
+    it("closes an open Erase question when the row's cook changes", () => {
+      const bill = makeBill({
+        id: "1",
+        resident_id: 42,
+        resident: {
+          id: 42,
+          name: "Alice R.",
+          plainName: "Alice R.",
+          active: true,
+          can_cook: true,
+        },
+        amount: "25.50",
+        baseCookId: 42,
+      });
+      renderBox(makeStore([bill]));
+
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "No cost for Alice R." }),
+      );
+      expect(
+        screen.getByRole("alertdialog", { name: "Erase Alice R.'s $25.50?" }),
+      ).toBeInTheDocument();
+
+      act(() => {
+        runInAction(() => {
+          bill.resident_id = 46;
+          bill.resident = {
+            id: 46,
+            name: "Eve S.",
+            plainName: "Eve S.",
+            active: true,
+            can_cook: true,
+          };
+        });
+      });
+
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+
+    // Kills M21: rowChangedSince checks no_cost even when amount stays zero.
+    it("closes a retired-cook question when a reload turns No cost on while amount stays zero", () => {
+      const baseMealForm = server.mealForm;
+      server.mealForm = (mealId) => {
+        const form = baseMealForm(mealId);
+        form.residents = server.residents.map(([id, name]) =>
+          residentRow(id, name, mealId, { active: id !== CAROL }),
+        );
+        return form;
+      };
+      server.stored[1] = { [CAROL]: { amount: "0.0", no_cost: false } };
+      const store = mountWithServer();
+
+      const carolMenu = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[0];
+      fireEvent.change(carolMenu, { target: { value: "" } });
+      expect(
+        screen.getByRole("alertdialog", { name: "Remove Carol as a cook?" }),
+      ).toBeInTheDocument();
+
+      // Another person flips Carol's No cost on (amount is still zero).
+      server.stored[1][CAROL] = { amount: "0.0", no_cost: true };
+      act(() => {
+        store.loadData(server.mealForm(1), "server");
+      });
+
+      expect(
+        screen.queryByRole("alertdialog", { name: "Remove Carol as a cook?" }),
+      ).toBeNull();
+    });
+
+    // Kills M22: askingToRemoveCook checks pickRemovesBillOnlyAdminCanAddBack
+    // so reactivating a retired cook closes the stale "only an admin" question.
+    it("closes a retired-cook question when a reload reactivates that cook", () => {
+      let carolActive = false;
+      const baseMealForm = server.mealForm;
+      server.mealForm = (mealId) => {
+        const form = baseMealForm(mealId);
+        form.residents = server.residents.map(([id, name]) =>
+          residentRow(id, name, mealId, {
+            active: id === CAROL ? carolActive : true,
+          }),
+        );
+        return form;
+      };
+      server.stored[1] = { [CAROL]: { amount: "40.0", no_cost: false } };
+      const store = mountWithServer();
+
+      const carolMenu = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[0];
+      fireEvent.change(carolMenu, { target: { value: "" } });
+      expect(
+        screen.getByRole("alertdialog", { name: "Remove Carol as a cook?" }),
+      ).toBeInTheDocument();
+
+      // Admin reactivates Carol; cook, amount, and no_cost are unchanged.
+      carolActive = true;
+      act(() => {
+        store.loadData(server.mealForm(1), "server");
+      });
+
+      expect(
+        screen.queryByRole("alertdialog", { name: "Remove Carol as a cook?" }),
+      ).toBeNull();
+    });
+
+    // Kills M29: switching to another meal must not treat the previous meal's
+    // rows as removed cooks from the same meal.
+    it("does not move focus to Cooks heading or announce when switching to another meal", async () => {
+      server.stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
+      server.stored[2] = { [CAROL]: { amount: "20.0", no_cost: false } };
+      const store = mountWithServer();
+
+      const bobCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+      bobCost.focus();
+      expect(bobCost).toHaveFocus();
+
+      await act(async () => {
+        store.goToMeal(2);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(screen.getByRole("heading", { name: "Cooks" })).not.toHaveFocus();
+      expect(toastStore.politeAnnouncement).toBeNull();
+    });
+
+    // Kills M30: deliberately clicking Yes on a retired-cook question (which
+    // flushes synchronously while focus is still on the Yes button) must not
+    // arm the 400 ms self-close guard on the cook menu, so the person can
+    // immediately undo their pick.
+    it("does not arm the self-close guard when the person clicks Yes on a retired-cook question", () => {
+      const baseMealForm = server.mealForm;
+      server.mealForm = (mealId) => {
+        const form = baseMealForm(mealId);
+        form.residents = server.residents.map(([id, name]) =>
+          residentRow(id, name, mealId, { active: id !== CAROL }),
+        );
+        return form;
+      };
+      server.stored[1] = { [CAROL]: { amount: "40.0", no_cost: false } };
+      mountWithServer();
+
+      const carolMenu = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[0];
+      fireEvent.change(carolMenu, { target: { value: "" } });
+      const bar = screen.getByRole("alertdialog", {
+        name: "Remove Carol as a cook?",
+      });
+      const yesButton = within(bar).getByRole("button", { name: "Yes" });
+      yesButton.focus();
+      const nowSpy = vi
+        .spyOn(performance, "now")
+        .mockReturnValue(performance.now() + 1000);
+      fireEvent.click(yesButton);
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(carolMenu).toHaveValue("");
+
+      // Immediately undoing the pick (within 400 ms of clicking Yes) works
+      // because clicking Yes did not arm the self-close press guard.
+      fireEvent.change(carolMenu, { target: { value: String(CAROL) } });
+      nowSpy.mockRestore();
+      expect(carolMenu).toHaveValue(String(CAROL));
+    });
+
+    // Kills M31: when a meal freezes while focus is inside an open question,
+    // useRowConfirmFocus must not try to focus the disabled opener control.
+    it("does not focus the disabled No cost switch when the meal freezes while its question is open", () => {
+      server.stored[1] = { [BOB]: { amount: "25.50", no_cost: false } };
+      const store = mountWithServer();
+
+      const bobNoCost = screen.getByRole("checkbox", {
+        name: "No cost for Bob",
+      });
+      fireEvent.click(bobNoCost);
+      const bar = screen.getByRole("alertdialog", {
+        name: "Erase Bob's $25.50?",
+      });
+      within(bar).getByRole("button", { name: "No" }).focus();
+
+      const focusSpy = vi.spyOn(bobNoCost, "focus");
+      const cancelledForm = { ...server.mealForm(1), cancelled: true };
+      act(() => {
+        store.loadData(cancelledForm, "server");
+      });
+
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(bobNoCost).toBeDisabled();
+      expect(focusSpy).not.toHaveBeenCalled();
+    });
+
+    it("formats half-typed decimal text to normal form when leaving a cost box while its save is on its way, with no reload", async () => {
+      server.stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
+      mountWithServer();
+      const bobCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+
+      bobCost.focus();
+      fireEvent.change(bobCost, { target: { value: "5." } });
+      expect(bobCost).toHaveValue("5.");
+
+      // Wait 2 seconds without blurring so Bob's save starts and locks the row.
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      expect(bobCost).toHaveAttribute("readonly");
+
+      // Person clicks outside while the save is on its way.
+      fireEvent.blur(bobCost);
+      expect(bobCost).toHaveValue("5.00");
+
+      // Save finishes with 200 OK and no reload: the box still shows "5.00".
+      await act(() => server.answerSave());
+      expect(bobCost).toHaveValue("5.00");
+      expect(server.saves).toHaveLength(0);
+    });
+
+    it("formats half-typed zero text to empty when leaving a cost box while its save is on its way, with no reload", async () => {
+      server.stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
+      mountWithServer();
+      const bobCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+
+      bobCost.focus();
+      fireEvent.change(bobCost, { target: { value: "0" } });
+      expect(bobCost).toHaveValue("0");
+
+      await act(() => vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS));
+      fireEvent.blur(bobCost);
+      expect(bobCost).toHaveValue("");
+
+      // Save finishes with 200 OK and no reload: the box stays empty.
+      await act(() => server.answerSave());
+      expect(bobCost).toHaveValue("");
+      expect(server.saves).toHaveLength(0);
+    });
+
+    it("formats half-typed decimal and zero text when leaving a cost box while the meal loads without sending a save", async () => {
+      server.stored[1] = {
+        [BOB]: { amount: "10.0", no_cost: false },
+        [CAROL]: { amount: "10.0", no_cost: false },
+      };
+      const store = mountWithServer();
+      const bobCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Bob",
+      });
+      const carolCost = screen.getByRole("textbox", {
+        name: "Set meal cost for Carol",
+      });
+
+      fireEvent.change(bobCost, { target: { value: "5." } });
+      fireEvent.change(carolCost, { target: { value: "0" } });
+
+      // Meal starts reloading while both boxes hold half-typed text and timers.
+      axios.get.mockImplementationOnce(() => new Promise(() => {}));
+      act(() => {
+        store.loadMealAgain();
+      });
+      expect(store.mealLoading).toBe(true);
+      expect(server.saves).toHaveLength(0);
+
+      // Leaving each box formats its text immediately without sending a save early.
+      fireEvent.blur(bobCost);
+      fireEvent.blur(carolCost);
+      expect(bobCost).toHaveValue("5.00");
+      expect(carolCost).toHaveValue("");
+      expect(server.saves).toHaveLength(0);
+    });
+
+    it("blocks Alt+ArrowDown, Alt+ArrowUp, and plain F4 on a locked cook menu while allowing browser Alt and Shift shortcuts", () => {
+      server.stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
+      const store = mountWithServer();
+      axios.get.mockImplementationOnce(() => new Promise(() => {}));
+      act(() => {
+        store.loadMealAgain();
+      });
+
+      const bobMenu = screen.getAllByRole("combobox", {
+        name: "Select meal cook",
+      })[0];
+      expect(bobMenu).toHaveAttribute("aria-disabled", "true");
+
+      for (const init of [
+        { key: "ArrowDown", altKey: true },
+        { key: "ArrowUp", altKey: true },
+        { key: "F4" },
+      ]) {
+        const keyEvent = new KeyboardEvent("keydown", {
+          ...init,
+          bubbles: true,
+          cancelable: true,
+        });
+        bobMenu.dispatchEvent(keyEvent);
+        expect(
+          keyEvent.defaultPrevented,
+          `key ${JSON.stringify(init)} should be blocked`,
+        ).toBe(true);
+      }
+
+      for (const init of [
+        { key: "F4", altKey: true },
+        { key: "ArrowLeft", altKey: true },
+        { key: "ArrowRight", altKey: true },
+        { key: "F4", shiftKey: true },
+      ]) {
+        const keyEvent = new KeyboardEvent("keydown", {
+          ...init,
+          bubbles: true,
+          cancelable: true,
+        });
+        bobMenu.dispatchEvent(keyEvent);
+        expect(
+          keyEvent.defaultPrevented,
+          `key ${JSON.stringify(init)} should be allowed`,
+        ).toBe(false);
       }
     });
   });

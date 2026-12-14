@@ -51,6 +51,8 @@ class Meal < ApplicationRecord
   # community_id is deliberately absent: Community is a DB-enforced singleton
   # (unique singleton_guard), so there is no other community to move to and
   # belongs_to already rejects nonexistent ids before before_save runs.
+  # description, closed, closed_at, max, and rotation_id are left out on
+  # purpose, because no settled charge depends on them (#354).
   FROZEN_WHEN_RECONCILED = T.let(%w[cancelled_at cap date reconciliation_id].freeze, T::Array[String])
 
   # What may change on a cancelled dinner: its description, and

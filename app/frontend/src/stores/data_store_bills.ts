@@ -236,17 +236,18 @@ export interface BillsStore extends ReturnType<typeof billsVolatile> {
   bills: {
     values(): IterableIterator<BillNode>;
     has(id: string): boolean;
+    get(id: string): BillNode | undefined;
   };
   // True while the meal on screen loads, the first time or again after
   // a bills save for it failed (data_store_meal_page.ts).
   mealLoading: boolean;
-  // data_store_meal_page.ts: load the meal on screen again, frozen until
-  // it arrives.
+  // data_store_meal_page.ts: load the meal on screen again, locking the
+  // cook rows until it arrives.
   loadMealAgain(): void;
   // data_store_meal_page.ts: fetch the meal on screen if its fetch was
   // put off and nothing is pending for it now.
   afterBillsIdle(): void;
-  sendBillRow(row: BillNode, keepalive: boolean): void;
+  sendBillRow(rowId: string, keepalive: boolean): void;
   sendBillsSave(save: BillsSave): void;
   postBillsSave(save: BillsSave): void;
   endReloadWait(failuresBefore: number): boolean;
@@ -268,8 +269,8 @@ export function billsVolatile() {
     billsSaveTimers: {} as Record<string, ReturnType<typeof setTimeout>>,
     // The bills saves sent and not answered yet, for the meal on screen
     // and for meals the person left. A save sent a second time stays
-    // here until the second try is answered. A meal's rows are not built
-    // again from the server while a save for it is here
+    // here until the second try is answered. A meal's cook rows are not
+    // updated from the server while a save for it is here
     // (billsPendingFor). Each row has at most one save here, because a
     // row takes no edit while its save is on its way. Two saves here
     // never name the same cook of one meal, because a row cannot take a
@@ -321,10 +322,12 @@ export function billsVolatile() {
     // screen, so when the person leaves the meal while it is still in
     // the stack, the message that names the meal takes its place.
     billsMaybeOnScreen: null as ({ toastId: number } & MealNamed) | null,
-    // The message that a cook is picked in two rows of the meal on
-    // screen, and that cook. The page made this check itself, so once
-    // the rows no longer show the cook twice, the message goes (#137).
-    billsCookInTwoRows: null as { toastId: number; cookId: number } | null,
+    // Error messages on screen saying a cook is picked in two rows, by cook
+    // id (cookId -> toastId). The page made this check itself, so once the
+    // rows no longer show a cook twice, that cook's message goes and any row
+    // of theirs that still holds an unsent edit starts its 2-second wait
+    // again (#137, #342). Replaced, never changed in place.
+    billsCookInTwoRows: {} as Record<number, number>,
     // Bumped on every bill edit. A meal fetch captures it: its answer is
     // not used if a bill was edited after it was sent (holdMealAnswer in
     // data_store_meal_page.ts).
@@ -365,9 +368,9 @@ export function billsViews(self: BillsStore) {
     // While the meal on screen loads again after a failed save, a row
     // that differs from its base and does not wait to save does not
     // count. Its edit was refused before it could be sent (one cook in
-    // two rows), and the rows are frozen until the meal loads, so nobody
-    // could change it, and waiting for it would keep the meal from ever
-    // loading.
+    // two rows), and the cook rows are locked until the meal loads, so
+    // nobody could change it, and waiting for it would keep the meal from
+    // ever loading.
     billsPendingFor(mealId: number): boolean {
       if (hasActiveBillsSave(mealId)) return true;
       // The rows are always about the meal on screen.
@@ -489,20 +492,69 @@ export function billsActions(self: BillsStore) {
 
   // Start the wait before this row's save, in place of the wait it had.
   function startRowWait(row: BillNode) {
-    stopRowWait(row.id);
+    const rowId = row.id;
+    stopRowWait(rowId);
     self.billsSaveTimers = {
       ...self.billsSaveTimers,
-      [row.id]: setTimeout(function () {
-        self.sendBillRow(row, false);
+      [rowId]: setTimeout(function () {
+        self.sendBillRow(rowId, false);
       }, BILL_ROW_SAVE_WAIT_MS),
     };
   }
 
-  // The rows on screen that wait to save.
-  function rowsWaiting(): BillNode[] {
-    return Array.from(self.bills.values()).filter(
-      (row) => self.billsSaveTimers[row.id] !== undefined,
-    );
+  // Move a cook's base from any row that let go of that cook to a row that
+  // currently shows that cook (#342). Swapping the two rows' bases preserves
+  // every server bill the page saw and leaves at most one row naming each
+  // cook, so no two saves ever name the same cook on any path (2-second
+  // wait, tab hide or close, leaving, or reload). Because cookTakenByAnotherRow
+  // blocks a second donor from forming before this runs on each edit, at most
+  // one swap is needed per edit.
+  function reconcileBillBases() {
+    const rows = Array.from(self.bills.values());
+    for (const donor of rows) {
+      if (donor.baseCookId === null || donor.resident_id === donor.baseCookId) {
+        continue;
+      }
+      const receiver = rows.find(
+        (other) => other !== donor && other.resident_id === donor.baseCookId,
+      );
+      if (!receiver) continue;
+      const donorCookId = donor.baseCookId;
+      const donorAmount = donor.baseAmount;
+      const donorNoCost = donor.baseNoCost;
+      donor.setBase(
+        receiver.baseCookId,
+        receiver.baseAmount,
+        receiver.baseNoCost,
+      );
+      receiver.setBase(donorCookId, donorAmount, donorNoCost);
+      return;
+    }
+  }
+
+  // The one rule for which rows hold an unsent edit this device can send
+  // (#342): the row differs from what the server has (`row.unsent`), and
+  // this device has not refused it (`billEditsOf` returns edits, not one
+  // cook in two rows or an invalid amount). Both the 2-second save and the
+  // save on tab close use this rule, not the list of running waits.
+  function unsentBillRows(): BillNode[] {
+    const rows = Array.from(self.bills.values());
+    return rows.filter((row) => {
+      if (!row.unsent) return false;
+      const otherRows = rows.filter((other) => other !== row);
+      return billEditsOf(row, otherRows).kind === "edits";
+    });
+  }
+
+  // Record and show the "picked in two rows" refusal for a cook on the meal
+  // on screen.
+  function showCookInTwoRows(cook: { id: number; plainName: string }) {
+    self.billsFailuresShown += 1;
+    const words = cookInTwoRowsMessage(cook.plainName);
+    self.billsCookInTwoRows = {
+      ...self.billsCookInTwoRows,
+      [cook.id]: toastStore.show(words, "error"),
+    };
   }
 
   // The save of one row, or null when there is nothing to send or it
@@ -534,16 +586,12 @@ export function billsActions(self: BillsStore) {
     );
     const built = billEditsOf(row, otherRows);
     if (built.kind === "cookInTwoRows") {
-      self.billsFailuresShown += 1;
-      const words = cookInTwoRowsMessage(built.cook.plainName);
       if (leaving) {
-        console.warn(words);
+        self.billsFailuresShown += 1;
+        console.warn(cookInTwoRowsMessage(built.cook.plainName));
         self.showBillsNotSaved({ mealId: meal.id, mealDay, reason: null });
       } else {
-        self.billsCookInTwoRows = {
-          toastId: toastStore.show(words, "error"),
-          cookId: built.cook.id,
-        };
+        showCookInTwoRows(built.cook);
       }
       return null;
     }
@@ -582,6 +630,7 @@ export function billsActions(self: BillsStore) {
     // sends one save instead of one per keystroke.
     saveBillRowSoon(row: BillNode) {
       self.billsEdits.bump();
+      reconcileBillBases();
       self.dropFixedCookInTwoRows();
       startRowWait(row);
     },
@@ -592,21 +641,31 @@ export function billsActions(self: BillsStore) {
     // save went then, the row would lock under the first digits typed,
     // and they would not land.
     restartBillRowWait(row: BillNode) {
+      if (self.mealLoading) return;
       if (self.billsSaveTimers[row.id] !== undefined) startRowWait(row);
     },
-    // Save this row now, if it waits to save. The cost box calls this
-    // when the person leaves it or presses Enter, so "type, then click
-    // away" saves at once: the wait only spans pauses while the cost
-    // box still has focus.
+    // Save this row now, if it waits to save or holds an unsent edit this
+    // device can send. The cost box calls this when the person leaves it or
+    // presses Enter in it, so "type, then click away" saves at once: the wait
+    // only spans pauses while the cost box still has focus.
     saveBillRowNow(row: BillNode) {
-      if (self.billsSaveTimers[row.id] !== undefined) {
-        self.sendBillRow(row, false);
+      if (self.mealLoading) return;
+      if (
+        self.billsSaveTimers[row.id] !== undefined ||
+        unsentBillRows().includes(row)
+      ) {
+        self.sendBillRow(row.id, false);
       }
     },
-    // Build this row's save and send it. With nothing to send, the meal
-    // on screen may be waiting for nothing more before a fetch.
-    sendBillRow(row: BillNode, keepalive: boolean) {
-      stopRowWait(row.id);
+    // Build this row's save and send it. If the row is gone or has nothing
+    // to send, drop the wait and let any deferred meal fetch run.
+    sendBillRow(rowId: string, keepalive: boolean) {
+      stopRowWait(rowId);
+      const row = self.bills.get(rowId);
+      if (!row) {
+        self.afterBillsIdle();
+        return;
+      }
       const save = rowSave(row, false, keepalive);
       if (save === null) {
         self.afterBillsIdle();
@@ -614,13 +673,14 @@ export function billsActions(self: BillsStore) {
       }
       self.sendBillsSave(save);
     },
-    // The page is being hidden or closed (#150): the browser fired
+    // The page is being hidden or closed (#150, #342): the browser fired
     // visibilitychange to hidden, or pagehide. On a phone that is the
-    // last event the page can count on, so every row that waits to save
-    // is sent now, with fetch keepalive, which can finish after the page
-    // is gone. If the page stays open, the answers are handled as usual.
+    // last event the page can count on, so every row the unsent-row rule
+    // names (`unsentBillRows`) is sent now, with fetch keepalive, which can
+    // finish after the page is gone. If the page stays open, the answers are
+    // handled as usual.
     sendBillsBeforeHidden() {
-      rowsWaiting().forEach((row) => self.sendBillRow(row, true));
+      unsentBillRows().forEach((row) => self.sendBillRow(row.id, true));
     },
     // Logout, Refresh and the error page's Refresh call this before they
     // reload the page, which ends every request on its way. The cook
@@ -834,12 +894,19 @@ export function billsActions(self: BillsStore) {
       }
 
       // The rows on screen show what this save sent, and their bases say
-      // the server has it, which it may not. So the meal loads again,
-      // frozen until it arrives. The load waits until nothing is pending
+      // the server has it, which it may not. So the meal loads again, with
+      // the cook rows locked until it arrives. The load waits until nothing
       // for the meal, so a cost another row waits to save is sent first
       // (#136). A save for a meal the person left did not change the
       // rows on screen, so that meal is not loaded.
-      if (!mealLeft) self.loadMealAgain();
+      if (!mealLeft) {
+        const failedRow = self.bills.get(save.rowId);
+        const removed = save.edits.find((edit) => edit.op === "remove");
+        if (failedRow && removed) {
+          failedRow.setFailedRemoveCookId(removed.resident_id);
+        }
+        self.loadMealAgain();
+      }
       self.settleBillsSave(save);
     },
     // A save for a meal the person left was not saved. Show the message
@@ -893,19 +960,31 @@ export function billsActions(self: BillsStore) {
       };
     },
     // The rows on screen changed: an edit, or the rows were cleared or
-    // built again. If the message that a cook is picked in two rows is
-    // still in the stack, and the rows no longer show that cook twice,
-    // the page sees the cause fixed, so the message goes (#137). If
-    // another cook is in two rows now, the next save says so.
+    // loaded again. For each cook whose "picked in two rows" message is on
+    // screen, if the rows no longer show that cook twice, the message goes
+    // (#137), and every unsent row that is no longer refused and has no wait
+    // starts its 2-second wait again (#342).
     dropFixedCookInTwoRows() {
-      const shown = self.billsCookInTwoRows;
-      if (shown === null) return;
-      const rows = Array.from(self.bills.values()).filter(
-        (bill) => bill.resident_id === shown.cookId,
-      );
-      if (rows.length > 1) return;
-      toastStore.remove(shown.toastId);
-      self.billsCookInTwoRows = null;
+      const entries = Object.entries(self.billsCookInTwoRows);
+      if (entries.length === 0) return;
+      const rows = Array.from(self.bills.values());
+      const remaining: Record<number, number> = {};
+      let removedAny = false;
+      for (const [cookIdText, toastId] of entries) {
+        const cookId = Number(cookIdText);
+        const count = rows.filter((bill) => bill.resident_id === cookId).length;
+        if (count > 1) {
+          remaining[cookId] = toastId;
+        } else {
+          toastStore.remove(toastId);
+          removedAny = true;
+        }
+      }
+      if (!removedAny) return;
+      self.billsCookInTwoRows = remaining;
+      unsentBillRows()
+        .filter((row) => self.billsSaveTimers[row.id] === undefined)
+        .forEach((row) => startRowWait(row));
     },
     // The answer to a save that was written. It changes no row: the
     // row's base moved when the save was built, and the row took no
@@ -939,9 +1018,8 @@ export function billsActions(self: BillsStore) {
       }
       if (self.meal?.id === save.mealId) self.loadMealAgain();
     },
-    // The save was answered, and its row is free again. The meal on
-    // screen is fetched if it was waiting for its saves and now waits
-    // for nothing more.
+    // The save was answered, and its row is free again. Fetch the meal on
+    // screen if it was waiting for its saves and now waits for nothing more.
     settleBillsSave(save: BillsSave) {
       self.billsSavesOnTheirWay = self.billsSavesOnTheirWay.filter(
         (other) => other.key !== save.key,

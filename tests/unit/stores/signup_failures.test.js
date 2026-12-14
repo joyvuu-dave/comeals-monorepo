@@ -90,8 +90,8 @@ function answerLater() {
   return (error) => reject(error);
 }
 
-// The meal loaded again while the request was out: every row was built
-// again, so the row that was tapped is gone (preLoadData).
+// The meal loaded again while the request was out: every resident row
+// was built again, so the row that was tapped is gone (loadData).
 function rebuildRows(store) {
   stage(store, () => {
     store.residents.clear();

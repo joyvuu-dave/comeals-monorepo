@@ -117,10 +117,11 @@ const MenuBox = observer(() => {
           onChange={(val) => store.setDescriptionOn(meal, val)}
           onTyping={() => store.noteMenuTyping(meal)}
           disabled={
-            // Frozen while the next meal loads: the box shows "" until
-            // the data arrives, and text typed into that emptiness would
-            // overwrite the real menu that has not shown yet.
-            store.mealLoading || (meal && meal.closed)
+            // Frozen while the next meal loads (the box shows "" until the
+            // data arrives, so typing there would overwrite the real menu),
+            // when the dinner is settled (the server refuses menu changes),
+            // or when the dinner is closed.
+            store.mealLoading || (meal && (meal.reconciled || meal.closed))
           }
           aria-label="Enter meal description"
         />

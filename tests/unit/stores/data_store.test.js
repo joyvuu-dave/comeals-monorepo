@@ -2372,7 +2372,7 @@ describe("DataStore", () => {
         bill.amount = "1e3";
       });
 
-      store.sendBillRow(bill, false);
+      store.sendBillRow(bill.id, false);
 
       expect(billsPatchCalls().length).toBe(0);
     });
@@ -2389,9 +2389,7 @@ describe("DataStore", () => {
         store.meal = null;
       });
 
-      expect(() =>
-        store.sendBillRow(store.bills.get("b1"), false),
-      ).not.toThrow();
+      expect(() => store.sendBillRow("b1", false)).not.toThrow();
       expect(
         axios.mock.calls.filter(([c]) => c && c.method === "patch").length,
       ).toBe(0);

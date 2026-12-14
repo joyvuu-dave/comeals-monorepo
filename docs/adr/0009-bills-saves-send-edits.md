@@ -5,6 +5,10 @@
 - **Issue:** #135 (also #136 and #91)
 - **Amended:** 2026-10-09: each cook row saves on its own (#150), and the
   third-cook warning is a `200`. See "What the meal page sends".
+- **Amended:** 2026-12-13: cook rows keep their ids across loads of the
+  same meal (#341), and one rule (`unsentBillRows`) decides which rows
+  are unsent for both the 2-second save and the save on tab hide or
+  close (#342).
 
 ## Context
 
@@ -216,9 +220,10 @@ message when the page reloaded or closed.)
   with both. Coming to the cost box starts the row's wait again, if it
   has one. On a phone, closing the menu, tapping the box and waiting
   for the keyboard can take about 2 seconds, and the pick's save would
-  lock the row under the first digits typed. Leaving the meal sends every row that waits to save, at
-  once, to the meal it was typed on (#107), and the next meal shows at
-  once.
+  lock the row under the first digits typed. Leaving the meal sends every
+  row that holds an unsent edit (whether it waits to save or was
+  refused), at once, to the meal it was typed on (#107), and the next
+  meal shows at once.
 - **A base on each row.** Each row keeps a base: the cook and bill the
   server has for that row, as far as the page knows. It moves when the
   row's save is built, not when it is answered. A base is never moved
@@ -269,17 +274,31 @@ message when the page reloaded or closed.)
 - **A final failure is not sent again:** a `stale` `409`, a `400` or a
   `422`. The person sees the server's words (or, for a meal they left,
   the message that names the meal, which the meal on screen also joins
-  while it shows), and the meal on screen loads again as on its first
-  load, frozen until it arrives, once nothing is pending for it. A `422`
-  can only come from a bug in the page, so it is reported too.
-- **The meal's rows are not built again while an edit is pending (#136):**
-  a save of the meal on its way, a row in its wait before its save, or a
-  row that differs from its base. The fetch waits until nothing is
-  pending.
+  while it shows), and the meal on screen loads again once nothing is
+  pending for it. While that load runs, the cook rows are read-only
+  (`readonly` on the cost box, `aria-disabled` on the menu and the
+  switch) so focus stays on the control. When the load finishes, the
+  existing cook rows are updated in place and keep their ids (#341). A
+  `422` can only come from a bug in the page, so it is reported too.
+- **The meal's rows are not updated from the server while an edit is
+  pending (#136):** a save of the meal on its way, a row in its wait
+  before its save, or a row that differs from its base. The fetch waits
+  until nothing is pending.
 - **One cook picked in two rows** cannot be sent, because a cook has one
-  bill. Neither row's save is sent, and the message names the cook. The
-  cook menus do not offer a cook picked in another row, so only a bug in
-  the page can get here.
+  bill. Neither row's save is sent, and the message names the cook. Each
+  cook picked in two rows keeps its own message. When the row that holds
+  the cook's base is cleared or changed to another cook while another
+  row still shows that cook, the two rows swap bases so the row still
+  showing that cook owns the bill the page saw and sends one `change`
+  edit (or nothing, if its cost and No cost already match the base)
+  instead of a separate `remove` and `add` (#342). When the rows no
+  longer show that cook twice, the message goes away and the 2-second
+  wait starts again for every row of that cook that still holds an
+  unsent edit. The cook menus do not offer a cook picked in another row,
+  and an open retired-cook question closes if a load puts the picked
+  cook in another row, so a person only reaches this state if an
+  already-open native menu submits a cook that a live update added to
+  another row, or if a bug in the page lets a duplicate pick through.
 - **Removing a cook that no other menu offers asks first.** A cook who
   was retired, or whose "can cook" was turned off, after cooking is
   offered only in their own row (#91). Picking another name there, or
@@ -317,17 +336,21 @@ message when the page reloaded or closed.)
   - The error page shows because something threw, and the store may be
     what broke. So if the wait itself throws, its Refresh reports the
     error and reloads anyway: it is the only way off that page.
-- **A page that is hidden or closed sends what waits.** When the browser
-  fires `visibilitychange` to hidden, or `pagehide`, every row that waits
-  to save is sent at once with `fetch` and its `keepalive` flag, which
-  lets the request finish after the page is gone. On a phone,
-  `visibilitychange` to hidden is the last event a page can count on: a
-  page in the background may be closed with no other event. The save
-  carries its Idempotency-Key and the token, like any other, so
-  `navigator.sendBeacon`, which can send neither, is not used. If the
-  page stays open, the answer is handled as usual. The app listens for
-  these events on every page, because a save for a meal the person left
-  can still be on its way while the calendar shows.
+- **A page that is hidden or closed sends every unsent row.** One rule
+  (`unsentBillRows` in `app/frontend/src/stores/data_store_bills.ts`)
+  decides which rows are unsent: the row differs from what the server
+  has, and this device has not refused it. Both the 2-second save and
+  the save on tab hide or close use this rule (#342). When the browser
+  fires `visibilitychange` to hidden, or `pagehide`, every row the rule
+  names is sent at once with `fetch` and its `keepalive` flag, which
+  lets the request finish after the page is gone. On a phone, `visibilitychange` to hidden is
+  the last event a page can count on: a page in the background may be
+  closed with no other event. The save carries its Idempotency-Key and
+  the token, like any other, so `navigator.sendBeacon`, which can send
+  neither, is not used. If the page stays open, the answer is handled as
+  usual. The app listens for these events on every page, because a save
+  for a meal the person left can still be on its way while the calendar
+  shows.
 - **A save on its way is sent again when the page closes.** A save goes
   by XMLHttpRequest, and the browser ends it with the page. So on
   `pagehide`, when the browser does not keep the page in its
@@ -347,6 +370,12 @@ message when the page reloaded or closed.)
 
 ## Consequences
 
+- (2026-12-13, #341 and #342.) A live update or reload of the same meal
+  updates existing cook rows in place instead of replacing them with new
+  ids, so focus, typed text, and open questions stay with their row. A
+  row whose cook was cleared from a duplicate pick starts its 2-second
+  wait again, and hiding or closing the tab sends every unsent row that
+  this device has not refused, not only rows with a running timer.
 - (2026-10-09, #150.) A cost typed on one row no longer waits for another
   row's save. A cost still in a row's wait is sent when the person
   leaves the meal, logs out, taps Refresh, or the page is hidden or

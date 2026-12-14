@@ -1342,7 +1342,7 @@ test.describe("Keyboard only", () => {
       await expect(carolMenu()).toBeFocused();
     });
 
-    test("a failed bills save reload follows a reordered cook, leaves focus alone when the cook is gone, and forgets focus moved elsewhere during reload", async ({
+    test("a failed bills save reload keeps focus on a reordered cook, moves focus to the Cooks heading when the cook is gone, and leaves focus moved elsewhere alone", async ({
       page,
       context,
     }) => {
@@ -1402,7 +1402,8 @@ test.describe("Keyboard only", () => {
       await expect(janeNoCost()).toBeFocused();
 
       // 2. Removed cook: restore Jane at row 0, then reload without Jane so
-      // Bob shifts into row 0. Focus must not go to Bob's No cost switch.
+      // Bob shifts into row 0. Focus must move to the Cooks heading with an
+      // announcement, never to Bob's No cost switch.
       mealState.bills = originalBills.slice();
       await page.goto("/meals/42/edit/");
       await page.waitForLoadState("networkidle");
@@ -1421,9 +1422,10 @@ test.describe("Keyboard only", () => {
       await expect(
         page.getByLabel("No cost for Bob Johnson"),
       ).not.toBeFocused();
-      expect(
-        await page.evaluate(() => window.document.activeElement?.tagName),
-      ).toBe("BODY");
+      await expect(page.getByRole("heading", { name: "Cooks" })).toBeFocused();
+      await expect(page.getByRole("status")).toHaveText(
+        "Jane Smith is no longer a cook for this meal.",
+      );
 
       // 3. While the failed-save reload is waiting for an answer, moving focus to
       // another control and then clicking empty space must not move focus back
@@ -1450,8 +1452,8 @@ test.describe("Keyboard only", () => {
       const calendarBtn = page.getByRole("button", { name: "Calendar" });
       await calendarBtn.focus();
       await expect(calendarBtn).toBeFocused();
-      // Click the non-focusable Cooks heading so focus blurs to body.
-      await page.getByRole("heading", { name: "Cooks" }).click();
+      // Click the non-focusable meal date heading so focus blurs to body.
+      await page.locator(".meal-date").click();
       expect(
         await page.evaluate(() => window.document.activeElement?.tagName),
       ).toBe("BODY");
@@ -1464,7 +1466,7 @@ test.describe("Keyboard only", () => {
       ).toBe("BODY");
     });
 
-    test("a failed bills save reload leaves focus on body when another cook filled the blank row, and restores it when the row stays blank", async ({
+    test("a failed bills save reload keeps focus on a blank row's cook menu when another cook is added and when the row stays at the same place", async ({
       page,
       context,
     }) => {
@@ -1491,40 +1493,40 @@ test.describe("Keyboard only", () => {
         );
 
       // 1. Focus blank row 1's cook menu while Jane's save fails and reloads
-      //    with Bob added in row 1 -> focus must stay on body, not Bob's menu.
+      //    with Bob added -> Bob gets a new row at index 1 (not focused), and
+      //    the blank row keeps its id and focus at index 2.
       await page.clock.setFixedTime(FROZEN_NOW);
       await page.goto("/meals/42/edit/");
       await page.waitForLoadState("networkidle");
 
       const janeCost = page.getByLabel("Set meal cost for Jane Smith");
-      const row1Menu = () => page.getByLabel("Select meal cook").nth(1);
+      const menus = page.getByLabel("Select meal cook");
       await janeCost.fill("40");
       mealState.bills = twoCookBills;
       let reload = waitForReload();
-      await row1Menu().focus();
+      await menus.nth(1).focus();
       await reload;
       await expect(
         page.getByLabel("Set meal cost for Bob Johnson"),
       ).toBeVisible();
-      await expect(row1Menu()).toHaveValue("2");
-      await expect(row1Menu()).not.toBeFocused();
-      expect(
-        await page.evaluate(() => window.document.activeElement?.tagName),
-      ).toBe("BODY");
+      await expect(menus.nth(1)).toHaveValue("2");
+      await expect(menus.nth(1)).not.toBeFocused();
+      await expect(menus.nth(2)).toHaveValue("");
+      await expect(menus.nth(2)).toBeFocused();
 
       // 2. Focus blank row 1's cook menu while Jane's save fails and reloads
-      //    with row 1 still blank -> focus returns to blank row 1's menu.
+      //    with row 1 still blank -> focus stays on blank row 1's menu.
       mealState.bills = oneCookBills;
       await page.goto("/meals/42/edit/");
       await page.waitForLoadState("networkidle");
 
       await janeCost.fill("41");
       reload = waitForReload();
-      await row1Menu().focus();
+      await menus.nth(1).focus();
       await reload;
-      await expect(row1Menu()).toBeEnabled();
-      await expect(row1Menu()).toHaveValue("");
-      await expect(row1Menu()).toBeFocused();
+      await expect(menus.nth(1)).toBeEnabled();
+      await expect(menus.nth(1)).toHaveValue("");
+      await expect(menus.nth(1)).toBeFocused();
     });
   });
 

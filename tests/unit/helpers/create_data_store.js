@@ -33,6 +33,7 @@ export function createDataStore(opts = {}) {
     residents.forEach((r) => store.residents.put(r));
     guests.forEach((g) => store.guests.put(g));
     bills.forEach((b) => store.bills.put(b));
+    if (bills.length > 0) store.mealLoading = false;
   });
 
   return store;

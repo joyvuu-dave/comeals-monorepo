@@ -13,6 +13,7 @@ function makeStore(overrides = {}, mealOverrides = {}) {
         description: "Pasta night",
         descriptionNotSaved: false,
         closed: false,
+        reconciled: false,
         ...mealOverrides,
       },
       mealLoading: false,
@@ -104,6 +105,12 @@ describe("MenuBox", () => {
 
     const closed = makeStore({}, { closed: true });
     renderBox(closed);
+    expect(screen.getByLabelText("Enter meal description")).toBeDisabled();
+  });
+
+  it("disables the textarea on a settled dinner that was never closed (#352)", () => {
+    const settledOpen = makeStore({}, { reconciled: true, closed: false });
+    renderBox(settledOpen);
     expect(screen.getByLabelText("Enter meal description")).toBeDisabled();
   });
 

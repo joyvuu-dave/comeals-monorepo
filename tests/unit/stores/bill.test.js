@@ -9,7 +9,11 @@ vi.mock("pusher-js", () => import("../mocks/pusher.js"));
 
 vi.mock("idb-keyval", () => import("../mocks/idb_keyval.js"));
 
-import { createDataStore, stubAction } from "../helpers/create_data_store.js";
+import {
+  createDataStore,
+  stage,
+  stubAction,
+} from "../helpers/create_data_store.js";
 
 // The real DataStore, with saveBillRowSoon stubbed: these tests assert
 // WHEN the bill actions ask the store to save the row, not what the
@@ -570,6 +574,85 @@ describe("Bill model", () => {
       bill.normalizeAmountDisplay();
 
       expect(bill.amount).toBe("abc");
+    });
+
+    it("refuses edits while the meal loads", () => {
+      const store = createStore({
+        residents: [
+          { id: 10, meal_id: 1, name: "Alice" },
+          { id: 11, meal_id: 1, name: "Bob" },
+        ],
+        bills: [{ id: "b1", resident: 10, amount: "5", no_cost: false }],
+      });
+      const bill = store.bills.get("b1");
+
+      stage(store, () => {
+        store.mealLoading = true;
+      });
+      expect(store.mealLoading).toBe(true);
+
+      bill.setResident(11);
+      bill.setAmount("99");
+      bill.toggleNoCost();
+
+      expect(bill.resident_id).toBe(10);
+      expect(bill.amount).toBe("5");
+      expect(bill.no_cost).toBe(false);
+      expect(saveBillsSpy).not.toHaveBeenCalled();
+    });
+
+    it("formats 5 to 5.00 and 0 to empty while the row saves or the meal loads without starting a save", () => {
+      const savingStore = createStore({
+        residents: [
+          { id: 10, meal_id: 1, name: "Alice" },
+          { id: 11, meal_id: 1, name: "Bob" },
+        ],
+        bills: [
+          { id: "b1", resident: 10, amount: "5", no_cost: false },
+          { id: "b2", resident: 11, amount: "0", no_cost: false },
+        ],
+      });
+      stubAction(savingStore, "billsRowSaving", () => true);
+      const b1 = savingStore.bills.get("b1");
+      const b2 = savingStore.bills.get("b2");
+      b1.setBaseToShown();
+      b2.setBaseToShown();
+
+      b1.normalizeAmountDisplay();
+      b2.normalizeAmountDisplay();
+
+      expect(b1.amount).toBe("5.00");
+      expect(b2.amount).toBe("");
+      expect(b1.unsent).toBe(false);
+      expect(b2.unsent).toBe(false);
+      expect(saveBillsSpy).not.toHaveBeenCalled();
+
+      const loadingStore = createStore({
+        residents: [
+          { id: 10, meal_id: 1, name: "Alice" },
+          { id: 11, meal_id: 1, name: "Bob" },
+        ],
+        bills: [
+          { id: "b1", resident: 10, amount: "5", no_cost: false },
+          { id: "b2", resident: 11, amount: "0", no_cost: false },
+        ],
+      });
+      const lb1 = loadingStore.bills.get("b1");
+      const lb2 = loadingStore.bills.get("b2");
+      lb1.setBaseToShown();
+      lb2.setBaseToShown();
+      stage(loadingStore, () => {
+        loadingStore.mealLoading = true;
+      });
+
+      lb1.normalizeAmountDisplay();
+      lb2.normalizeAmountDisplay();
+
+      expect(lb1.amount).toBe("5.00");
+      expect(lb2.amount).toBe("");
+      expect(lb1.unsent).toBe(false);
+      expect(lb2.unsent).toBe(false);
+      expect(saveBillsSpy).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,10 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { observer } from "mobx-react-lite";
 import { useStore } from "../../helpers/store_context";
+import {
+  useRemovedCookRowFocus,
+  useRowConfirmFocus,
+} from "../../helpers/cooks_focus";
 import ConfirmBar, { CONFIRM_ARM_MS } from "../confirm_bar";
 import {
   amountMeantBy,
   isZeroAmountString,
+  sameAmount,
   toDisplayAmountString,
 } from "../../helpers/money";
 
@@ -77,92 +88,190 @@ function pickRemovesBillOnlyAdminCanAddBack(bill) {
   );
 }
 
-const BillEdit = observer(({ bill }) => {
+// Keys that open a native <select> or change its chosen option. Blocked while
+// the menu is locked or inside the 400 ms confirm-close guard:
+// - single characters (Space opens the menu; letters/digits change selection),
+// - Enter, ArrowDown/Up/Left/Right, Home, End, PageUp, PageDown (no modifiers),
+// - Alt+ArrowDown and Alt+ArrowUp (open the menu on Windows/Linux),
+// - plain F4 with no modifier held (opens the menu on Windows/Linux).
+// Tab, Shift+Tab, Escape, Command/Control shortcuts, Alt+F4, Alt+ArrowLeft,
+// Alt+ArrowRight, Alt+Tab, and Shift+F4 stay allowed.
+const BLOCKED_SELECT_KEYS = new Set([
+  "Enter",
+  "ArrowDown",
+  "ArrowUp",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]);
+
+function isBlockedSelectKey(e) {
+  if (e.metaKey || e.ctrlKey) return false;
+  if (e.altKey) return e.key === "ArrowDown" || e.key === "ArrowUp";
+  if (e.key === "F4") return !e.shiftKey;
+  return e.key.length === 1 || BLOCKED_SELECT_KEYS.has(e.key);
+}
+
+// True when this row's cook, cost or No cost changed since an open question
+// was opened, which would make the question's text wrong.
+function rowChangedSince(bill, opened) {
+  return (
+    bill.resident_id !== opened.cookId ||
+    !sameAmount(bill.amount, opened.amount) ||
+    bill.no_cost !== opened.no_cost
+  );
+}
+
+const BillEdit = observer(({ bill, rowElsRef }) => {
   const store = useStore();
   // Turning on "no cost" erases a typed cost, and on a shared screen
-  // that click can come from anyone. So the switch asks first.
-  const [confirmingNoCost, setConfirmingNoCost] = useState(false);
-  // A pick in the cook menu that waits for a Yes: the menu's value, or
-  // null when no pick is waiting.
+  // that click can come from anyone. So the switch asks first. Stores the
+  // row values when opened so a reload that changes this row closes the
+  // question by itself.
+  const [noCostConfirm, setNoCostConfirm] = useState(null);
+  // A pick in the cook menu that waits for a Yes: the menu's value and the
+  // row values when opened, or null when no pick is waiting.
   const [pickToConfirm, setPickToConfirm] = useState(null);
   // The cost as typed so far, while the person is in the cost field.
   const [typing, setTyping] = useState(null);
   const confirmKeyRef = useRef(0);
   const cookSelectRef = useRef(null);
   const noCostRef = useRef(null);
-  // performance.now() when Yes was confirmed on this row's "Erase ...?"
-  // question, so a fast second Space or double-tap within CONFIRM_ARM_MS
-  // cannot turn No cost back off.
-  const noCostConfirmedAtRef = useRef(-Infinity);
+  const noCostBarRef = useRef(null);
+  const pickBarRef = useRef(null);
+
+  const rowId = bill.id;
+  const setRowEl = useCallback(
+    (el) => {
+      if (el) {
+        rowElsRef.current.set(rowId, el);
+      } else {
+        rowElsRef.current.delete(rowId);
+      }
+    },
+    [rowElsRef, rowId],
+  );
 
   // Bills freeze at reconciliation, not at close — the server has
   // always allowed bill edits on a closed meal. Costs are often not
   // known until after the shopping, which is often after the close.
   // They also freeze while the dinner is cancelled (meal.frozen).
   // No meal loaded also freezes: rows must never be editable while
-  // there is no meal to save them to. So does a meal loading again
-  // after a bills save for it failed: until it arrives, a row may show
-  // what the server does not have, and an edit typed on it would be
-  // built on that (loadMealAgain). So does the wait before a reload
+  // there is no meal to save them to. So does the wait before a reload
   // (finishBillsSaves): an edit then would wait 2 seconds before its
   // save, and the reload, or logout taking the token away, would lose
   // it.
-  const frozen =
-    !store.meal ||
-    store.meal.frozen ||
-    store.mealLoading ||
-    store.waitingToReload;
+  const frozen = !store.meal || store.meal.frozen || store.waitingToReload;
 
-  // While the row's save is on its way, the row takes no edit (#150).
-  // Its controls are read-only, not off: they keep their look and their
-  // focus, so the lock shows nothing for the first second. After that,
-  // a spinner shows in the cost box. The other rows stay free.
-  const locked = bill.saving;
+  // While the row's save is on its way (#150) or the meal is loading again
+  // after a failed bills save (loadMealAgain), the row takes no edit. Its
+  // controls are read-only and aria-disabled, not disabled, so they keep
+  // their focus while waiting for the server. A row locked only for its own
+  // save keeps its live look and shows a spinner after one second; while
+  // the meal loads, CSS dims the No cost switch and uses a not-allowed cursor.
+  const locked = bill.saving || store.mealLoading;
 
-  // A question that was open when the row locked goes away for good: a
-  // Yes could not change the row, and the question would come back when
-  // the save is answered, about a row that may have changed under it.
-  useEffect(() => {
-    if (locked) {
-      setConfirmingNoCost(false);
-      setPickToConfirm(null);
-    }
-  }, [locked]);
-
-  // A question goes away when the row freezes: a Yes would change a row
-  // that may show what the server does not have. When the meal arrives,
-  // the rows are made again, and a new row asks nothing.
+  // A question stays open across a reload that does not change this row.
+  // When the row freezes, locks, or changes its cook, cost or No cost,
+  // the question closes by itself for good so it cannot come back later
+  // about a row that changed under it.
   const askingNoCost =
-    confirmingNoCost && !frozen && !locked && !isZeroAmountString(bill.amount);
-  const askingToRemoveCook = pickToConfirm !== null && !frozen && !locked;
+    noCostConfirm !== null &&
+    !frozen &&
+    !locked &&
+    !rowChangedSince(bill, noCostConfirm);
+  const noCostClosedByItself = noCostConfirm !== null && !askingNoCost;
+
+  const pickedCookInAnotherRow =
+    pickToConfirm !== null &&
+    pickToConfirm.value !== "" &&
+    Array.from(store.bills.values()).some(
+      (other) =>
+        other !== bill && other.resident_id === Number(pickToConfirm.value),
+    );
+  const askingToRemoveCook =
+    pickToConfirm !== null &&
+    !frozen &&
+    !locked &&
+    !rowChangedSince(bill, pickToConfirm) &&
+    !pickedCookInAnotherRow &&
+    pickRemovesBillOnlyAdminCanAddBack(bill);
+  const pickClosedByItself = pickToConfirm !== null && !askingToRemoveCook;
+
+  useEffect(() => {
+    if (noCostClosedByItself) setNoCostConfirm(null);
+  }, [noCostClosedByItself]);
+
+  useEffect(() => {
+    if (pickClosedByItself) setPickToConfirm(null);
+  }, [pickClosedByItself]);
+
+  useLayoutEffect(() => {
+    if (bill.no_cost) setTyping(null);
+  }, [bill.no_cost]);
+
+  const noCostFocus = useRowConfirmFocus(noCostRef, noCostBarRef, {
+    barOpen: askingNoCost,
+    barClosedByItself: noCostClosedByItself,
+    canFocusOpener: !frozen,
+  });
+  const cookSelectFocus = useRowConfirmFocus(cookSelectRef, pickBarRef, {
+    barOpen: askingToRemoveCook,
+    barClosedByItself: pickClosedByItself,
+    canFocusOpener: !frozen,
+  });
 
   // The cost as typed so far. "7." and ".7" are on the way to a cost,
   // and the field must keep them on screen while the bill holds what
-  // they mean ("7", "0.7"). It is shown only while it still means what
-  // the bill holds, so a save's answer or a live update shows through.
+  // they mean ("7", "0.7"). Comparing by value keeps "30" while a reload
+  // formats the stored cost to "30.00" so continued typing of ".50" is
+  // not rejected, while a live update to a different cost or to No cost
+  // shows through.
   const meantByTyping = typing === null ? null : amountMeantBy(typing);
-  const costShown = meantByTyping === bill.amount ? typing : bill.amount;
+  const costShown =
+    meantByTyping !== null && sameAmount(meantByTyping, bill.amount)
+      ? typing
+      : bill.amount;
 
   return (
-    <div className="confirm-bar-anchor">
+    <div ref={setRowEl} className="confirm-bar-anchor">
       <div className="input-group">
         <select
           ref={cookSelectRef}
           value={bill.resident_id}
+          onMouseDown={(e) => {
+            if (locked || cookSelectFocus.isGuarded()) e.preventDefault();
+          }}
+          onKeyDown={(e) => {
+            if (
+              (locked || cookSelectFocus.isGuarded()) &&
+              isBlockedSelectKey(e)
+            ) {
+              e.preventDefault();
+            }
+          }}
           onChange={(e) => {
             // The menu's value comes from the row, so a pick that is not
             // taken shows the row's cook again.
-            if (locked) return;
+            if (locked || cookSelectFocus.isGuarded()) return;
             // Every pick closes the no-cost question. A keyboard can reach
             // this menu while that question is open, with no click to
             // close it, and the question names the row's cook: after a
             // pick it would name another cook, or no cook at all.
-            setConfirmingNoCost(false);
+            setNoCostConfirm(null);
             // The menu keeps showing the row's cook until the Yes, because
             // its value comes from the row.
             if (pickRemovesBillOnlyAdminCanAddBack(bill)) {
               confirmKeyRef.current += 1;
-              setPickToConfirm(e.target.value);
+              setPickToConfirm({
+                value: e.target.value,
+                cookId: bill.resident_id,
+                amount: bill.amount,
+                no_cost: bill.no_cost,
+              });
               return;
             }
             bill.setResident(e.target.value);
@@ -201,14 +310,19 @@ const BillEdit = observer(({ bill }) => {
             autoComplete="off"
             value={costShown}
             onChange={(e) => {
+              // Locked rows (saving or reloading) take no edits. Put the
+              // shown cost back in the DOM if anything fired onChange anyway.
+              if (locked) {
+                e.target.value = costShown;
+                return;
+              }
               // Typing a cost closes the no-cost question, for the same
               // reason a pick in the menu does: the question names the
               // row's cost.
-              setConfirmingNoCost(false);
+              setNoCostConfirm(null);
               // A key that no more typing could turn into a cost does
-              // not land. setAmount refuses too, while the row saves.
-              // Either way the store is unchanged, so React skips the
-              // re-render — put the shown cost back in the DOM by hand.
+              // not take effect. Either way the store is unchanged, so React
+              // skips the re-render — put the shown cost back in the DOM by hand.
               const typed = e.target.value;
               const meant = amountMeantBy(typed);
               const landed = meant === null ? null : bill.setAmount(meant);
@@ -223,10 +337,14 @@ const BillEdit = observer(({ bill }) => {
             // has one. A person who picks a cook and then comes here to
             // type the cost can take about 2 seconds on a phone, and the
             // pick's save would lock the row under the first digits.
+            // The store refuses restartBillRowWait while the meal loads.
             onFocus={() => store.restartBillRowWait(bill)}
             // Leaving the cost box, or pressing Enter in it, saves the
             // row at once. Otherwise the row saves 2 seconds after its
-            // last edit (data_store_bills.ts).
+            // last edit (data_store_bills.ts). Leaving always drops local
+            // half-typed text and gives the amount its normal display form,
+            // even while locked; the store refuses saveBillRowNow while
+            // the meal loads, and a saving row has no wait and nothing unsent.
             onBlur={() => {
               setTyping(null);
               bill.normalizeAmountDisplay();
@@ -238,8 +356,8 @@ const BillEdit = observer(({ bill }) => {
             style={bill.resident_id ? styles.select : styles.costWithoutCook}
             className={bill.costPending ? "cost-pending" : ""}
             // A save names cooks, so a cost in a row with no cook would
-            // never be sent, and the next load of the meal would make
-            // the row again without it (#145).
+            // never be sent, and the next load of the meal would clear it
+            // (#145).
             disabled={frozen || !bill.resident_id}
             readOnly={locked}
             aria-busy={bill.slowToSave || undefined}
@@ -262,20 +380,18 @@ const BillEdit = observer(({ bill }) => {
             onChange={() => {
               // The switch shows the row's no_cost, so a click that is not
               // taken shows it as it was.
-              if (locked) return;
-              if (
-                performance.now() - noCostConfirmedAtRef.current <
-                CONFIRM_ARM_MS
-              ) {
-                return;
-              }
+              if (locked || noCostFocus.isGuarded()) return;
               // Turning no cost on erases a typed cost — that needs a
               // Yes first. Turning it off, or on with nothing typed,
               // destroys nothing and flips right away.
               if (!bill.no_cost && !isZeroAmountString(bill.amount)) {
                 confirmKeyRef.current += 1;
                 setPickToConfirm(null);
-                setConfirmingNoCost(true);
+                setNoCostConfirm({
+                  cookId: bill.resident_id,
+                  amount: bill.amount,
+                  no_cost: bill.no_cost,
+                });
                 return;
               }
               bill.toggleNoCost();
@@ -296,6 +412,7 @@ const BillEdit = observer(({ bill }) => {
       {askingNoCost && (
         <ConfirmBar
           key={confirmKeyRef.current}
+          barRef={noCostBarRef}
           armMs={CONFIRM_ARM_MS}
           ariaLabel={`Erase ${bill.resident.plainName}'s $${toDisplayAmountString(bill.amount)}?`}
           question={
@@ -309,17 +426,18 @@ const BillEdit = observer(({ bill }) => {
             </>
           }
           onYes={() => {
-            noCostConfirmedAtRef.current = performance.now();
-            setConfirmingNoCost(false);
+            noCostFocus.markGuarded();
+            setNoCostConfirm(null);
             bill.toggleNoCost();
           }}
-          onDismiss={() => setConfirmingNoCost(false)}
+          onDismiss={() => setNoCostConfirm(null)}
           returnFocusTo={noCostRef}
         />
       )}
       {askingToRemoveCook && (
         <ConfirmBar
           key={confirmKeyRef.current}
+          barRef={pickBarRef}
           armMs={CONFIRM_ARM_MS}
           // No goes on the left, under the menu that was just used.
           className="confirm-bar-left"
@@ -334,8 +452,9 @@ const BillEdit = observer(({ bill }) => {
             </>
           }
           onYes={() => {
+            const nextValue = pickToConfirm.value;
             setPickToConfirm(null);
-            bill.setResident(pickToConfirm);
+            bill.setResident(nextValue);
           }}
           onDismiss={() => setPickToConfirm(null)}
           returnFocusTo={cookSelectRef}
@@ -345,109 +464,42 @@ const BillEdit = observer(({ bill }) => {
   );
 });
 
-// CSS selector for each focusable control in a BillEdit row, so
-// CooksBox can restore focus after loadMealAgain() replaces every row.
-const COOK_CONTROL_SELECTORS = {
-  select: "select",
-  text: 'input[type="text"]',
-  checkbox: 'input[type="checkbox"]',
-};
-
-function cookControlKind(target) {
-  if (target.tagName === "SELECT") return "select";
-  if (target.tagName === "INPUT" && target.type === "checkbox") {
-    return "checkbox";
-  }
-  if (target.tagName === "INPUT" && target.type === "text") return "text";
-  return null;
-}
-
-// When the page is hidden or closed, the rows that wait to save are
+// When the page is hidden or closed, the rows that hold an unsent edit are
 // sent at once: helpers/send_bills_on_page_close.ts, which index.jsx
 // starts for every page (#150).
 const CooksBox = observer(() => {
   const store = useStore();
-  const rowsRef = useRef(null);
-  const focusedControlRef = useRef(null);
-  const lastReloadCountRef = useRef(store.mealReloadCount);
+  const headingRef = useRef(null);
+  const rowElsRef = useRef(new Map());
+  const bills = Array.from(store.bills.values());
+  const mealId = store.meal?.id ?? null;
 
-  const rememberFocusedControl = (e) => {
-    const kind = cookControlKind(e.target);
-    if (!kind) return;
-    const rows = Array.from(rowsRef.current.children);
-    const rowIndex = rows.findIndex((row) => row.contains(e.target));
-    const bill = Array.from(store.bills.values())[rowIndex];
-    focusedControlRef.current = {
-      mealId: store.meal.id,
-      cookId: bill.loadedCookId ?? (bill.resident_id || null),
-      rowIndex,
-      kind,
-    };
-  };
-
-  const clearFocusedControl = (e) => {
-    if (store.mealLoading) return;
-    if (!rowsRef.current.contains(e.relatedTarget)) {
-      focusedControlRef.current = null;
-    }
-  };
-
-  // While a failed-save reload runs, disabling the cook row has already
-  // moved focus to body. Clear the remembered control if the person
-  // moves focus to another control on purpose before the reload finishes.
-  useEffect(() => {
-    const onDocumentFocusIn = (e) => {
-      if (focusedControlRef.current && !rowsRef.current.contains(e.target)) {
-        focusedControlRef.current = null;
-      }
-    };
-    document.addEventListener("focusin", onDocumentFocusIn, true);
-    return () => {
-      document.removeEventListener("focusin", onDocumentFocusIn, true);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (store.mealLoading) return;
-    if (store.mealReloadCount === lastReloadCountRef.current) return;
-    lastReloadCountRef.current = store.mealReloadCount;
-    const saved = focusedControlRef.current;
-    focusedControlRef.current = null;
-    if (
-      !saved ||
-      store.meal?.id !== saved.mealId ||
-      document.activeElement !== document.body
-    ) {
-      return;
-    }
-    const bills = Array.from(store.bills.values());
-    const targetIndex =
-      saved.cookId === null
-        ? bills[saved.rowIndex]?.loadedCookId === null
-          ? saved.rowIndex
-          : -1
-        : bills.findIndex((bill) => bill.loadedCookId === saved.cookId);
-    if (targetIndex < 0) return;
-    const target = rowsRef.current.children[targetIndex]?.querySelector(
-      COOK_CONTROL_SELECTORS[saved.kind],
-    );
-    if (target && !target.disabled) {
-      target.focus();
-    }
-  }, [store.mealLoading, store.mealReloadCount, store.meal, store.bills]);
+  useRemovedCookRowFocus(
+    headingRef,
+    rowElsRef,
+    mealId,
+    bills.map((bill) => ({
+      id: bill.id,
+      cook: bill.resident
+        ? { id: bill.resident.id, name: bill.resident.plainName }
+        : null,
+    })),
+  );
 
   return (
-    <div className="offwhite button-border-radius" style={styles.main}>
+    <div
+      className="offwhite button-border-radius"
+      style={styles.main}
+      data-meal-loading={store.mealLoading}
+    >
       <div className="flex space-between title">
-        <h2>Cooks</h2>
+        <h2 ref={headingRef} tabIndex={-1} data-cooks-heading="true">
+          Cooks
+        </h2>
       </div>
-      <div
-        ref={rowsRef}
-        onFocus={rememberFocusedControl}
-        onBlur={clearFocusedControl}
-      >
-        {Array.from(store.bills.values()).map((bill) => (
-          <BillEdit key={bill.id} bill={bill} />
+      <div>
+        {bills.map((bill) => (
+          <BillEdit key={bill.id} bill={bill} rowElsRef={rowElsRef} />
         ))}
       </div>
     </div>

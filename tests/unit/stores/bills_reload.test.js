@@ -10,9 +10,14 @@ import { stubRandomUUID } from "../mocks/uuid.js";
 stubRandomUUID();
 import axios from "axios";
 import * as idbKeyval from "idb-keyval";
-import { createDataStore, stubAction } from "../helpers/create_data_store.js";
+import {
+  createDataStore,
+  stage,
+  stubAction,
+} from "../helpers/create_data_store.js";
 import { BOB, CAROL, billsServer, mealIdOf } from "../helpers/bills_server.js";
 import { BILL_ROW_SAVE_WAIT_MS } from "../../../app/frontend/src/stores/data_store_bills";
+import { expectConsole } from "../helpers/console_output.js";
 import { setPageSetting } from "../helpers/page_settings_for_tests.js";
 
 // The page does not build a meal's rows again from the server while it
@@ -502,5 +507,549 @@ describe("the meal is not loaded again while a bills edit for it is pending", ()
     await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS); // nothing to send
     expect(server.saves).toHaveLength(0);
     expect(mealFetches()).toBe(1);
+  });
+
+  // Finding 3: an earlier visit's read of the copy on the device can finish
+  // after the person came back to the same meal and typed. That old copy must
+  // be ignored so it neither wipes the typed cost nor leaves a 2-second wait
+  // to fire on a removed row.
+  it("ignores a late copy from the device asked for on an earlier visit so a typed cost is not lost and its wait does not throw", async () => {
+    stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
+    const staleCachedMeal1 = server.mealForm(1);
+
+    let resolveSlowDeviceRead;
+    idbKeyval.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowDeviceRead = resolve;
+        }),
+    );
+
+    const store = createDataStore({ mealProps: { id: 2, closed: false } });
+    stubAction(store, "loadMonthAsync");
+    store.switchMeals(1);
+    store.switchMeals(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    stored[1][CAROL] = { amount: "20.0", no_cost: false };
+    idbKeyval.get.mockResolvedValueOnce(undefined);
+    store.switchMeals(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rowOf(store, CAROL)).toBeDefined();
+
+    rowOf(store, CAROL).setAmount("25");
+    expect(Object.keys(store.billsSaveTimers)).toHaveLength(1);
+
+    resolveSlowDeviceRead(staleCachedMeal1);
+    await vi.advanceTimersByTimeAsync(0);
+
+    await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+    expect(rowOf(store, CAROL)?.amount).toBe("25");
+    await answerSave();
+    expect(stored[1][CAROL].amount).toBe("25");
+  });
+
+  it("ignores a copy from the device that arrives after the server already answered this visit", async () => {
+    stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
+    const olderCopy = server.mealForm(1);
+    stored[1] = { [BOB]: { amount: "99.0", no_cost: false } };
+
+    let resolveDeviceRead;
+    idbKeyval.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDeviceRead = resolve;
+        }),
+    );
+
+    const store = createDataStore({ mealProps: { id: 2, closed: false } });
+    stubAction(store, "loadMonthAsync");
+    store.switchMeals(1);
+
+    // Server answer lands for this visit before the device read finishes.
+    store.loadDataAsync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rowOf(store, BOB).amount).toBe("99.00");
+    const fetchesBefore = mealFetches(1);
+    holdNextFetch();
+
+    // Now the older device copy finishes: it must not overwrite the server
+    // data or start another fetch.
+    resolveDeviceRead(olderCopy);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rowOf(store, BOB).amount).toBe("99.00");
+    expect(mealFetches(1)).toBe(fetchesBefore);
+  });
+
+  it("ignores a failed read of the device copy from an earlier visit", async () => {
+    let rejectSlowDeviceRead;
+    idbKeyval.get.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectSlowDeviceRead = reject;
+        }),
+    );
+
+    const store = createDataStore({ mealProps: { id: 2, closed: false } });
+    stubAction(store, "loadMonthAsync");
+    store.switchMeals(1);
+    store.switchMeals(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const fetchesBefore = mealFetches(2);
+    rejectSlowDeviceRead(new Error("IndexedDB closed"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // No error logged and no extra fetch started for the current meal.
+    expect(mealFetches(2)).toBe(fetchesBefore);
+  });
+
+  it("does nothing and throws nothing when a 2-second wait fires for a row that is gone", async () => {
+    const store = createStore();
+    const bobRow = rowOf(store, BOB);
+    bobRow.setAmount("42");
+    expect(Object.keys(store.billsSaveTimers)).toHaveLength(1);
+
+    // Remove the row directly while its wait is still running, and mark a
+    // reload as wanted so we also check that afterBillsIdle runs.
+    stage(store, () => {
+      store.bills.delete(bobRow.id);
+      store.mealReloadWanted = 1;
+    });
+
+    await vi.advanceTimersByTimeAsync(BILL_ROW_SAVE_WAIT_MS);
+    expect(Object.keys(store.billsSaveTimers)).toHaveLength(0);
+    expect(server.saves).toHaveLength(0);
+    expect(mealFetches(1)).toBe(1);
+  });
+
+  it("keeps the next meal's offline device copy when a sign-up request from the previous meal finishes during the read", async () => {
+    expectConsole("error", /^Error: no response received from server\./);
+    stored[2] = { [CAROL]: { amount: "22.0", no_cost: false } };
+    const cachedMeal2 = server.mealForm(2);
+
+    let resolveDeviceRead2;
+    idbKeyval.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDeviceRead2 = resolve;
+        }),
+    );
+    axios.get.mockRejectedValue({ request: {}, code: "ERR_NETWORK" });
+
+    const store = createStore();
+    let resolveMeal1Signup;
+    const signupReq = new Promise((resolve) => {
+      resolveMeal1Signup = resolve;
+    });
+    store.waitForSignupRequest(1, signupReq);
+
+    store.goToMeal(2);
+    resolveMeal1Signup();
+    await vi.advanceTimersByTimeAsync(0);
+
+    resolveDeviceRead2(cachedMeal2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(store.mealLoading).toBe(false);
+    expect(rowOf(store, CAROL)?.amount).toBe("22.00");
+  });
+
+  // Kills T23: leaving meal 1 for meal 2 and coming back to meal 1 before
+  // meal 2's server fetch answers must still reject meal 1's earlier-visit
+  // device copy, because switchMeals bumps mealDeviceReads even without a
+  // server load in between.
+  it("ignores a late device copy after leaving meal 1 for meal 2 and returning before meal 2 answered", async () => {
+    stored[1] = { [BOB]: { amount: "10.0", no_cost: false } };
+    const staleMeal1Copy = server.mealForm(1);
+    stored[1] = { [CAROL]: { amount: "30.0", no_cost: false } };
+    const newerMeal1Copy = server.mealForm(1);
+
+    let resolveVisit1Copy;
+    idbKeyval.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveVisit1Copy = resolve;
+        }),
+    );
+
+    // Hold all server fetches so neither meal 2 nor meal 1 answers from the
+    // server while the person switches meals and returns.
+    axios.get.mockImplementation(() => new Promise(() => {}));
+
+    const store = createDataStore({ mealProps: { id: 2, closed: false } });
+    stubAction(store, "loadMonthAsync");
+
+    // Visit 1 of meal 1 starts a slow device-copy read.
+    store.switchMeals(1);
+
+    // Leave for meal 2 before meal 1's device read finishes.
+    idbKeyval.get.mockResolvedValueOnce(undefined);
+    store.switchMeals(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Return to meal 1 before meal 2's server fetch answers; this visit's
+    // device read finishes with newer data while meal 1's server fetch waits.
+    idbKeyval.get.mockResolvedValueOnce(newerMeal1Copy);
+    store.switchMeals(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rowOf(store, CAROL)?.amount).toBe("30.00");
+    expect(mealFetches(1)).toBe(1);
+
+    // Visit 1's stale device copy finally finishes: it must be ignored.
+    resolveVisit1Copy(staleMeal1Copy);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rowOf(store, CAROL)?.amount).toBe("30.00");
+    expect(rowOf(store, BOB)).toBeUndefined();
+    expect(mealFetches(1)).toBe(1);
+  });
+
+  // Part U (reader's new concern 1 / Q4.2a): a guest add sent before leaving
+  // dinner 1 can answer after returning. The device copy must not be read
+  // while that request waits, so a stale copy cannot wipe the guest or unlock
+  // the screen.
+  it("does not load a stale device copy that wipes a guest whose add just answered for the same dinner", async () => {
+    const store = createStore();
+    const staleCopy = server.mealForm(1);
+    expect(staleCopy.guests).toEqual([]);
+
+    let resolveGuestAdd;
+    axios.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveGuestAdd = resolve;
+        }),
+    );
+    store.residents.get(String(BOB)).addGuest({ vegetarian: false });
+
+    idbKeyval.get.mockResolvedValueOnce(undefined);
+    store.goToMeal(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    let resolveDeviceRead = null;
+    idbKeyval.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDeviceRead = resolve;
+        }),
+    );
+    axios.get.mockImplementation(() => new Promise(() => {}));
+
+    store.goToMeal(1);
+    await vi.advanceTimersByTimeAsync(0);
+
+    resolveGuestAdd({
+      status: 200,
+      data: {
+        id: 555,
+        meal_id: 1,
+        resident_id: BOB,
+        vegetarian: false,
+        created_at: "2023-06-15T21:00:00.000Z",
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.guests.has("555")).toBe(true);
+
+    if (resolveDeviceRead) {
+      resolveDeviceRead(staleCopy);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    expect(store.guests.has("555")).toBe(true);
+    expect(store.mealLoading).toBe(true);
+    expect(resolveDeviceRead).toBeNull();
+  });
+
+  // Part U (check finding 3 / Q4.2b): a sign-up answering as the network drops
+  // must not leave the stale pre-signup device copy on screen with no retry banner.
+  it("does not show a stale device copy with no retry banner when a sign-up answers for the same dinner as the network drops", async () => {
+    expectConsole("error", /^Error: no response received from server\./);
+    const store = createStore();
+    const staleCopy = server.mealForm(1);
+
+    let resolveSignup;
+    axios.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSignup = resolve;
+        }),
+    );
+    store.residents.get(String(BOB)).toggleAttending();
+
+    idbKeyval.get.mockResolvedValueOnce(undefined);
+    store.goToMeal(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    let resolveDeviceRead = null;
+    idbKeyval.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDeviceRead = resolve;
+        }),
+    );
+    axios.get.mockRejectedValue({ request: {}, code: "ERR_NETWORK" });
+
+    store.goToMeal(1);
+    resolveSignup({
+      status: 200,
+      data: { created_at: "2023-06-15T12:00:00Z", attendance_version: 1 },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    if (resolveDeviceRead) {
+      resolveDeviceRead(staleCopy);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    expect(store.mealLoading).toBe(true);
+    expect(store.mealLoadFailed).toBe(true);
+    expect(store.residents.size).toBe(0);
+    expect(resolveDeviceRead).toBeNull();
+  });
+
+  // Part U: a close request still on its way when returning to dinner 1 must
+  // skip the device copy so an old open copy cannot overwrite it or hide failure.
+  it("does not load a stale device copy while an open or close request for the same dinner is on its way", async () => {
+    const store = createStore();
+    const staleOpenCopy = server.mealForm(1);
+    expect(staleOpenCopy.closed).toBe(false);
+
+    let resolveClose;
+    axios.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveClose = resolve;
+        }),
+    );
+    store.toggleClosed();
+
+    idbKeyval.get.mockResolvedValueOnce(undefined);
+    store.goToMeal(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    let resolveDeviceRead = null;
+    idbKeyval.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDeviceRead = resolve;
+        }),
+    );
+    axios.get.mockImplementation(() => new Promise(() => {}));
+
+    store.goToMeal(1);
+    resolveClose({ status: 200, data: { message: "Closed" } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    if (resolveDeviceRead) {
+      resolveDeviceRead(staleOpenCopy);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    expect(store.mealLoading).toBe(true);
+    expect(resolveDeviceRead).toBeNull();
+  });
+
+  // Part U: a cancel request still on its way when returning to dinner 1 must
+  // skip the device copy so an old uncancelled copy cannot unlock controls.
+  it("does not load a stale device copy while a cancel or restore request for the same dinner is on its way", async () => {
+    const store = createStore();
+    const staleUncancelledCopy = server.mealForm(1);
+    expect(staleUncancelledCopy.cancelled).toBe(false);
+
+    let resolveCancel;
+    axios.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCancel = resolve;
+        }),
+    );
+    store.setCancelled(1, true);
+
+    idbKeyval.get.mockResolvedValueOnce(undefined);
+    store.goToMeal(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    let resolveDeviceRead = null;
+    idbKeyval.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDeviceRead = resolve;
+        }),
+    );
+    axios.get.mockImplementation(() => new Promise(() => {}));
+
+    store.goToMeal(1);
+    resolveCancel({ status: 200, data: { message: "Cancelled" } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    if (resolveDeviceRead) {
+      resolveDeviceRead(staleUncancelledCopy);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    expect(store.mealLoading).toBe(true);
+    expect(resolveDeviceRead).toBeNull();
+  });
+
+  // Part U: a sign-up answer that arrived while the person was on dinner 2
+  // leaves dinner 1 in signupReloadsWanted. Coming back must skip the stale
+  // device copy both with a slow server and when offline.
+  it("does not load a stale device copy when returning to a dinner whose sign-up answered while away", async () => {
+    expectConsole("error", /^Error: no response received from server\./);
+    const store = createStore();
+    const staleCopy = server.mealForm(1);
+
+    let resolveSignup;
+    axios.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSignup = resolve;
+        }),
+    );
+    store.residents.get(String(BOB)).toggleAttending();
+
+    idbKeyval.get.mockResolvedValueOnce(undefined);
+    store.goToMeal(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The sign-up answers while on dinner 2, putting dinner 1 in signupReloadsWanted.
+    resolveSignup({
+      status: 200,
+      data: { created_at: "2023-06-15T12:00:00Z", attendance_version: 1 },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.signupReloadsWanted[1]).toBe(true);
+
+    // 1. Returning with a slow server keeps mealLoading true and skips the stale copy.
+    idbKeyval.get.mockResolvedValueOnce(staleCopy);
+    axios.get.mockImplementationOnce(() => new Promise(() => {}));
+    store.goToMeal(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.mealLoading).toBe(true);
+    expect(store.residents.size).toBe(0);
+
+    // 2. Returning while offline shows the load-failed retry state instead of stale rows.
+    idbKeyval.get.mockResolvedValueOnce(undefined);
+    axios.get.mockResolvedValueOnce({ status: 200, data: server.mealForm(2) });
+    store.goToMeal(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    idbKeyval.get.mockResolvedValueOnce(staleCopy);
+    axios.get.mockRejectedValueOnce({ request: {}, code: "ERR_NETWORK" });
+    store.goToMeal(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.mealLoading).toBe(true);
+    expect(store.mealLoadFailed).toBe(true);
+    expect(store.residents.size).toBe(0);
+  });
+
+  // Part U: an extras save on a meal node kept alive by unsaved menu text
+  // skips the stale device copy when returning to that dinner.
+  it("does not load a stale device copy while an extras save on a kept dinner node is on its way", async () => {
+    const store = createStore();
+    const staleCopy = server.mealForm(1);
+
+    axios.mockImplementationOnce(() => new Promise(() => {}));
+    store.noteMenuTyping(store.meal);
+    store.setDescriptionOn(store.meal, "New menu");
+
+    axios.mockImplementationOnce(() => new Promise(() => {}));
+    store.meal.setExtras(2);
+    expect(store.meal.extrasPending).toBe(true);
+
+    idbKeyval.get.mockResolvedValueOnce(undefined);
+    store.goToMeal(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    let resolveDeviceRead = null;
+    idbKeyval.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDeviceRead = resolve;
+        }),
+    );
+    axios.get.mockImplementation(() => new Promise(() => {}));
+
+    store.goToMeal(1);
+    await vi.advanceTimersByTimeAsync(0);
+
+    if (resolveDeviceRead) {
+      resolveDeviceRead(staleCopy);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    expect(store.mealLoading).toBe(true);
+    expect(resolveDeviceRead).toBeNull();
+  });
+
+  // Kills T26: teardownMealPage bumps mealDeviceReads so a pending device-copy
+  // read that rejects after leaving the meal page logs nothing and deletes nothing.
+  it("ignores a failed read of the device copy after leaving the meal page", async () => {
+    let rejectDeviceRead;
+    idbKeyval.get.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDeviceRead = reject;
+        }),
+    );
+
+    const store = createDataStore({ mealProps: { id: 2, closed: false } });
+    stubAction(store, "loadMonthAsync");
+    store.switchMeals(1);
+    store.teardownMealPage();
+
+    idbKeyval.del.mockClear();
+    rejectDeviceRead(new Error("IndexedDB closed"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(idbKeyval.del).not.toHaveBeenCalled();
+    expect(mealFetches(1)).toBe(0);
+  });
+
+  // Part AD: a close request on its way for dinner 1 must not stop dinner 2
+  // from showing its device copy when offline (closedRequestMealId === id).
+  it("shows dinner 2's device copy with no network while a close request for dinner 1 is on its way", async () => {
+    expectConsole("error", /^Error: no response received from server\./);
+    const store = createStore();
+    stored[2] = { [CAROL]: { amount: "18.50", no_cost: false } };
+    const meal2Copy = server.mealForm(2);
+
+    // Start a close request for dinner 1 that does not answer yet.
+    axios.mockImplementationOnce(() => new Promise(() => {}));
+    store.toggleClosed();
+
+    // Go to dinner 2 with no network; dinner 2's device copy must still show.
+    idbKeyval.get.mockResolvedValueOnce(meal2Copy);
+    axios.get.mockRejectedValueOnce({ request: {}, code: "ERR_NETWORK" });
+    store.goToMeal(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(store.meal.id).toBe(2);
+    expect(store.mealLoading).toBe(false);
+    expect(rowOf(store, CAROL)?.amount).toBe("18.50");
+  });
+
+  // Part AD: a cancel request on its way for dinner 1 must not stop dinner 2
+  // from showing its device copy when offline (cancelledRequestMealId === id).
+  it("shows dinner 2's device copy with no network while a cancel request for dinner 1 is on its way", async () => {
+    expectConsole("error", /^Error: no response received from server\./);
+    const store = createStore();
+    stored[2] = { [CAROL]: { amount: "22.00", no_cost: false } };
+    const meal2Copy = server.mealForm(2);
+
+    // Start a cancel request for dinner 1 that does not answer yet.
+    axios.mockImplementationOnce(() => new Promise(() => {}));
+    store.setCancelled(1, true);
+
+    // Go to dinner 2 with no network; dinner 2's device copy must still show.
+    idbKeyval.get.mockResolvedValueOnce(meal2Copy);
+    axios.get.mockRejectedValueOnce({ request: {}, code: "ERR_NETWORK" });
+    store.goToMeal(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(store.meal.id).toBe(2);
+    expect(store.mealLoading).toBe(false);
+    expect(rowOf(store, CAROL)?.amount).toBe("22.00");
   });
 });
